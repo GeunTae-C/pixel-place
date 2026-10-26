@@ -7,6 +7,11 @@ HTML/CSS/JavaScript와 Canvas로 구성한 데스크톱 픽셀 보드입니다.
 실제 픽셀 배치·예상 쿨다운·결과 안내와 공개 WebSocket 수신·제한된 재연결을 연결했습니다.
 선택만으로 타일을 바꾸지 않으며, 검증한 서버 수락과 수신 변경을 snapshot에 병합합니다.
 
+**19단계 로컬 최소 데모의 핵심 흐름을 확인했습니다.** 로그인한 사용자의 배치와 비로그인 관전자의
+실시간 반영, 새로고침 후 상태 유지, 서버 쿨다운 거절을 시연할 수 있습니다.
+메모리를 실시간 기준으로 사용하고 WAL로 쓰기 내구성을 확보한 뒤 DB에 비동기 반영하는 과정을
+실제 사용자 화면으로 확인하는 것이 이 데모의 목적입니다. 공개 배포나 프로젝트 전체 완료를 뜻하지 않습니다.
+
 ## 조작 방법
 
 첫 조회가 성공하면 보드 중앙을 **8배**로 표시합니다. 1배는 보드 픽셀 한 칸이 1 CSS px인 크기입니다.
@@ -120,9 +125,18 @@ DB15를 다른 작업에 배정하거나 CAP와 데모를 동시에 실행하지
 ## 실행
 
 별도 프런트 패키지 설치·번들러·빌드는 필요하지 않습니다.
+필요한 프로그램은 JDK 21, 기존 MySQL 8.4·Redis 서비스, Python 3, 데스크톱 브라우저입니다.
+프런트 테스트를 실행할 때는 Node가 추가로 필요합니다. 현재 실제 시연 환경은 Windows의 Microsoft Edge 155입니다.
+카카오 앱에는 위 Redirect URI와 허용 주소를 등록하고, 기존 `local-secrets` helper가 읽는 DB 비밀번호·OAuth 설정·
+JWT 및 OAuth 쿠키 비밀값을 준비해야 합니다. 비밀값을 프런트나 실행 명령 인자에 넣지 않습니다.
 아래는 이 Windows 작업본의 경로입니다. 각 서버는 별도 PowerShell 창에서 실행합니다.
 시작 전 3000·8080·3308 listener와 소유 PID를 확인하고, 포트가 사용 중이면 그 프로세스를 임의 종료하지 않습니다.
 공유 Redis 서비스는 기존 실행 상태를 사용하며 재시작하지 않습니다.
+
+**시작 전 확인:** 지정 DB 데이터·UUID·WAL 쌍을 보존하고 C/F 여유 공간과 기존 JAR의 입력 대응을 확인합니다.
+기존 helper의 최소 여유 10GiB guard를 유지하며 이번 실행의 로그·캡처는 F의 새 evidence 폴더에 둡니다.
+MySQL을 올린 뒤 API 기동 전에 전용 DB identity와 users/events/checkpoint 및 WAL 크기를 읽어 시작값으로 기록합니다.
+과거 문서의 집계를 현재값으로 가정하지 않습니다. API helper가 검사하는 Redis DB15는 자연 만료 뒤 빈 상태여야 합니다.
 
 **1. 기존 데모 MySQL 기동**
 
@@ -169,9 +183,7 @@ listener의 `127.0.0.1`과 브라우저 Origin의 `localhost`는 역할이 다�
 ## 정상 종료
 
 먼저 보드를 연 브라우저 탭을 닫거나 `about:blank`로 이동해 WS와 자동 재시도를 종료합니다.
-프런트와 API를 각각 실행한 창에서 **Ctrl+C**로 정상 종료합니다.
-API가 종료되기 전에 데모 DB를 내리지 않습니다.
-종료 전 별도의 확인용 PowerShell에서 이번 소유 프로세스의 PID를 기록합니다.
+API를 종료하기 전에 별도의 확인용 PowerShell에서 이번 소유 프로세스의 PID를 먼저 기록합니다.
 
 ```powershell
 $demoApiPid = @(Get-NetTCPConnection -LocalPort 8080 -State Listen).OwningProcess | Select-Object -Unique
@@ -179,8 +191,10 @@ $demoDbPid = @(Get-NetTCPConnection -LocalPort 3308 -State Listen).OwningProcess
 Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -in @($demoApiPid, $demoDbPid) } | Select-Object ProcessId, Name, CommandLine
 ```
 
+이제 API를 실행한 창에서 **Ctrl+C**로 정상 종료합니다. API가 종료되기 전에 데모 DB를 내리지 않습니다.
 API의 Spring 정상 종료 메시지와 API PID·8080 listener 소멸을 확인한 뒤,
-같은 확인용 PowerShell에서 DB identity·다른 client 부재를 재검증하고 종료합니다.
+같은 확인용 PowerShell에서 DB identity·다른 client 부재를 재검증하고,
+MySQL이 아직 실행 중일 때 최종 users/events/checkpoint 집계를 읽은 뒤 종료합니다.
 확인한 PID가 이번 데모 소유 프로세스라는 전제가 충족되지 않으면 여기서 멈춥니다.
 
 ```powershell
@@ -202,6 +216,8 @@ try {
     if ($identity.Count -ne 2 -or $identity[0] -cne $expected -or $identity[1] -ne '0') {
         throw 'Demo DB identity or other client check failed; preserve the instance'
     }
+    & $mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root --batch --raw --database=pixel_place_demo -e 'SELECT COUNT(*) AS users_count FROM users; SELECT COUNT(*) AS events_count,MIN(event_seq),MAX(event_seq) FROM pixel_events; SELECT checkpoint_name,last_flushed_event_seq FROM wal_checkpoint;' 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'Demo DB final counts failed; keep the instance running' }
     & 'C:/Program Files/MySQL/MySQL Server 8.4/bin/mysqladmin.exe' --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root shutdown
     if ($LASTEXITCODE -ne 0) { throw 'Demo DB normal shutdown failed' }
 } finally {
@@ -211,7 +227,9 @@ Get-Process -Id $demoApiPid, $demoDbPid -ErrorAction SilentlyContinue
 Get-NetTCPConnection -LocalPort 3000, 8080, 3308 -State Listen -ErrorAction SilentlyContinue
 ```
 
-마지막 조회에서 해당 PID와 listener가 남지 않아야 합니다. MySQL 창의 정상 종료 메시지도 확인합니다.
+MySQL 창의 정상 종료 메시지를 확인한 뒤 프런트 창에서도 **Ctrl+C**를 누릅니다.
+위 마지막 PID/listener 조회를 다시 실행하여 이번 소유 PID와 3000·8080·3308이 남지 않는지 확인합니다.
+종료 후 WAL 크기와 종료 전에 읽은 DB 집계를 시작값과 대조합니다. 쿨다운 키는 자연 만료시키며 실제 배치 데이터는 보존합니다.
 실패하거나 잔여 프로세스가 있으면 상태를 보존하고 원인을 확인하며 강제 종료·데이터 삭제로 우회하지 않습니다.
 기존 3306·3307 및 공유 Redis는 종료 대상이 아닙니다.
 19-4에서는 같은 DB/WAL 쌍의 재기동·실제 조회 후 Spring graceful shutdown과 DB 정상 종료를 확인했습니다.
@@ -261,4 +279,34 @@ Node 기본 테스트 32개는 좌표·드래그·배율·응답 검증과 늦�
 19단계 1구간의 정적 화면·환경 후보 조사 결과는 당시 이력으로 보존합니다.
 18단계의 기존 결과·실패·미완료와 CAP 보류, D-2 전체 회귀 책임은 그대로 유지합니다.
 실시간 수신·재연결을 포함한 구간별 구현·실제 검증의 판정과 정상 종료 상태는 `작업기록/phase-19-progress.md`의 최신 기록을 따릅니다.
-6구간의 최종 흐름 확인·시연·문서 마감과 19단계 전체 완료 판정은 별도 후속 범위입니다.
+19-6의 실제 시연과 근거 대응·검토·정상 종료 결과는 같은 진행 기록의 마지막 항목에 있습니다.
+
+## 짧은 시연
+
+A와 B는 저장소가 분리된 브라우저 프로필 또는 컨텍스트로 준비하고 B는 비로그인으로 둡니다.
+같은 영역의 초기 조회와 WS 연결이 끝난 뒤 다음 순서로 진행합니다.
+
+1. A에서 정상 카카오 로그인 후 이동·확대/축소를 보여주고, 보이는 좌표와 기존 색과 다른 팔레트 색을 선택합니다.
+2. A의 **픽셀 배치**를 한 번 누릅니다. 수락 좌표·색상과 예상 180초 대기를 확인합니다.
+3. B를 이동하거나 새로고침하지 않고 해당 픽셀의 실시간 색 변경을 확인합니다. 선택 테두리 없이 충분히 확대합니다.
+4. A를 **브라우저 새로고침**합니다. 로그인 복원, 현재 영역 조회 완료와 픽셀 유지, 쿨다운 미확인을 확인합니다.
+5. 첫 수락 후 180초 안이면 좌표·색상을 다시 선택해 버튼으로 한 번 요청하고 서버의 429·예상 타이머 보정을 확인합니다.
+   준비 중 180초를 넘겼다면 429를 기대하지 않습니다. 결과 미확정 요청을 자동 재전송하지 않습니다.
+
+2026-10-21 최종 시연의 순서 있는 캡처와 설명은
+`F:/pixel-place-work/evidence/phase19-6-final-20261021-160000/demo.html`을 브라우저로 열어 볼 수 있습니다.
+같은 폴더의 `browser-real.json`에는 실제 POST 2건(200 1건·429 1건), 대응 WS·GET·Canvas 관측이 있습니다.
+정상 수락은 `(4100, 4096)`, 4번 남색, eventSeq/tileVersion 4이며 B의 정상 이벤트 관측 중 추가 타일 GET은 0건입니다.
+첫 새로고침 캡처가 조회 중 순간을 잡아, 429 뒤 추가 쓰기 없는 새로고침으로 조회 완료 화면을 보완했습니다.
+이 순서 차이는 시연 설명에도 표시했습니다. 자료는 로컬 파일이며 공개 URL은 없습니다.
+
+재연결 장면은 같은 코드의 기존 검증 자료
+`F:/pixel-place-work/evidence/phase19-5-real-resume-20261021-144131/`를 재사용합니다.
+B가 놓친 변경을 첫 자동 재연결 이후 새 GET으로 복구한 세 캡처와 실제 관측을 별도 실행으로 표시했습니다.
+연결 실패 시 최신성 안내를 확인하고, 자동 재시도 소진 뒤에는 **다시 불러오기**, 인증 만료·401에는 **카카오 로그인**을 사용합니다.
+일부 타일 조회 실패는 해당 실패 표시를 확인하고 재조회합니다. 공개 GET 성공만으로 실시간 연결 복구를 판단하지 않습니다.
+
+현재 지원·확인 범위는 localhost의 데스크톱 데모입니다. 기본 픽셀은 흰색(index 15)이며 EMPTY/투명 상태는 없습니다.
+Access 최대 15분·자동 갱신 없음·탭 단위 로컬 로그아웃·재시도 소진 후 수동 복구 제약을 유지합니다.
+실제 BFCache 수용, 모바일·다른 브라우저 확대, Java 전체 회귀·CAP·D-2·공개 배포는 이번 완료 범위에 포함하지 않습니다.
+다음 후보는 별도 요청에 따른 대표 문제 해결 사례 정리 또는 대표 부하 조건의 제한된 비교이며 자동으로 시작하지 않습니다.
