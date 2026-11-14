@@ -1,5 +1,7 @@
 # pixel-place
 
+**취업 제출용 · 3~5분 요약:** [서비스·핵심 문제 해결·실제 시연 보기](docs/portfolio-summary.md)
+
 HTML/CSS/JavaScript와 Canvas로 구성한 데스크톱 픽셀 보드입니다.
 현재 프런트는 서버의 보드·256색 팔레트·현재 보이는 원본 타일을 조회하고,
 이동·확대/축소·좌표 및 배치 색상 선택을 지원합니다.
@@ -105,7 +107,7 @@ WS 메시지도 적용하지 않고 최신 상태 확인 필요를 표시합니�
 
 ## 재사용할 데모 환경
 
-2026-10-19에 별도로 준비하고 실제 공개 GET을 확인한 구성입니다.
+2026-10-19에 준비한 전용 MySQL 인스턴스를 사용하며, 현재 기본 보드는 2026-11-12에 적재·검증한 완성 그림 스냅샷입니다.
 정확한 비밀 없는 값은 `scripts/demo-environment.json`, MySQL 경로는 `scripts/demo-mysql.ini`에 있습니다.
 기존 운영 3306·시험 3307·CAP 데이터 및 Redis DB0/1은 보존합니다.
 
@@ -114,15 +116,19 @@ WS 메시지도 적용하지 않고 최신 상태 확인 필요를 표시합니�
 | 브라우저 Origin | `http://localhost:3000/` |
 | API | `http://localhost:8080`, listener `127.0.0.1:8080`, production 기본 profile·group write 정책 |
 | 공개 WS | `ws://localhost:8080/ws`, 로그인과 독립된 raw WebSocket 수신 |
-| 데모 DB | `127.0.0.1:3308/pixel_place_demo`, 데이터 `F:/MySQL/demo/data` |
+| 데모 DB | `127.0.0.1:3308/pixel_place_demo_final_20261112`, 데이터 `F:/MySQL/demo/data` |
 | DB UUID | `07782aa5-cb43-11f1-9e5a-000000000002` |
-| 데모 WAL | `F:/pixel-place-wal/demo/phase19-2-20261019/pixel-place.wal` |
+| 데모 WAL | `F:/pixel-place-wal/demo/final-board-20261112/pixel-place.wal` |
 | 데모 Redis | 기존 `127.0.0.1:6379` 서비스의 DB15를 데모 용도로 예약 |
 | 생성물 | F의 기존 work/session/evidence 영역. 소스·문서·최신 Graphify는 C 유지 |
 
 DB와 WAL은 위 쌍을 함께 재사용합니다. 재실행 때 초기화·DDL 재적용·새 WAL 경로 생성을 하지 않습니다.
-19-2 공개 GET 당시 WAL은 비어 있었으며, 19-4 실제 배치로 지정 WAL과 DB 이벤트·타일·checkpoint가 갱신됐습니다.
-이 데이터를 초기화하거나 새 경로로 우회하지 않습니다. Redis DB15는 실제 프로세스의 쿨다운 저장소입니다.
+현재 보드는 완성 그림의 z=0 타일 1,024개를 version 0, main checkpoint 0, 빈 이벤트 이력·WAL로 시작하는 초기 스냅샷입니다.
+이후 정상 배치가 발생하면 기존 write·flush·recovery 경로로 이어집니다. 기존 `pixel_place_demo`와
+`F:/pixel-place-wal/demo/phase19-2-20261019/pixel-place.wal`은 이전 데모 복귀용으로 보존합니다.
+전환 전 실행 설정은 `F:/pixel-place-work/evidence/demo-board-final-20261112/rollback/demo-environment.json`에 있습니다.
+복귀 시 API를 정상 종료한 뒤 이 파일을 `scripts/demo-environment.json`으로 복원하고 DB/WAL 쌍을 함께 확인합니다.
+Redis DB15는 실제 프로세스의 쿨다운 저장소입니다.
 DB15를 다른 작업에 배정하거나 CAP와 데모를 동시에 실행하지 않습니다.
 
 ## 실행
@@ -213,13 +219,13 @@ if (-not $env:DB_PASSWORD) { throw 'Required local credential absent' }
 $env:MYSQL_PWD = $env:DB_PASSWORD
 try {
     $mysql = 'C:/Program Files/MySQL/MySQL Server 8.4/bin/mysql.exe'
-    $identity = @(& $mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root --batch --raw --skip-column-names --database=pixel_place_demo -e 'SELECT @@port,@@datadir,@@server_uuid,DATABASE(); SELECT COUNT(*) FROM information_schema.processlist WHERE ID <> CONNECTION_ID() AND COMMAND <> ''Daemon'';' 2>$null)
+    $identity = @(& $mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root --batch --raw --skip-column-names --database=pixel_place_demo_final_20261112 -e 'SELECT @@port,@@datadir,@@server_uuid,DATABASE(); SELECT COUNT(*) FROM information_schema.processlist WHERE ID <> CONNECTION_ID() AND COMMAND <> ''Daemon'';' 2>$null)
     if ($LASTEXITCODE -ne 0) { throw 'Demo DB identity query failed' }
-    $expected = "3308`tF:\MySQL\demo\data\`t07782aa5-cb43-11f1-9e5a-000000000002`tpixel_place_demo"
+    $expected = "3308`tF:\MySQL\demo\data\`t07782aa5-cb43-11f1-9e5a-000000000002`tpixel_place_demo_final_20261112"
     if ($identity.Count -ne 2 -or $identity[0] -cne $expected -or $identity[1] -ne '0') {
         throw 'Demo DB identity or other client check failed; preserve the instance'
     }
-    & $mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root --batch --raw --database=pixel_place_demo -e 'SELECT COUNT(*) AS users_count FROM users; SELECT COUNT(*) AS events_count,MIN(event_seq),MAX(event_seq) FROM pixel_events; SELECT checkpoint_name,last_flushed_event_seq FROM wal_checkpoint;' 2>$null
+    & $mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root --batch --raw --database=pixel_place_demo_final_20261112 -e 'SELECT COUNT(*) AS users_count FROM users; SELECT COUNT(*) AS events_count,MIN(event_seq),MAX(event_seq) FROM pixel_events; SELECT checkpoint_name,last_flushed_event_seq FROM wal_checkpoint;' 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'Demo DB final counts failed; keep the instance running' }
     & 'C:/Program Files/MySQL/MySQL Server 8.4/bin/mysqladmin.exe' --no-defaults --protocol=TCP --host=127.0.0.1 --port=3308 --user=root shutdown
     if ($LASTEXITCODE -ne 0) { throw 'Demo DB normal shutdown failed' }
