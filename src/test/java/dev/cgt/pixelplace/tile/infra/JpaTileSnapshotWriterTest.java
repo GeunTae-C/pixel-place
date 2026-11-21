@@ -6,6 +6,7 @@ import dev.cgt.pixelplace.tile.domain.TileKey;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -13,6 +14,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.inOrder;
@@ -56,6 +58,20 @@ class JpaTileSnapshotWriterTest {
         entityAccessor[0] = 97;
 
         assertEquals((byte) 7, entity.getData()[0]);
+    }
+
+    @Test
+    void factoryStoresTheSinglePixelCopyReturnedByTheSnapshot() {
+        byte[] snapshotCopy = pixels((byte) 7);
+        FlushTileSnapshot snapshot = mock(FlushTileSnapshot.class);
+        when(snapshot.tileKey()).thenReturn(KEY);
+        when(snapshot.pixels()).thenReturn(snapshotCopy);
+
+        TileEntity entity = TileEntity.fromFlushSnapshot(snapshot);
+
+        verify(snapshot).pixels();
+        // getData()는 방어 복사하므로 JPA에 매핑된 필드에서 중복 복사 여부 확인
+        assertSame(snapshotCopy, ReflectionTestUtils.getField(entity, "data"));
     }
 
     @Test

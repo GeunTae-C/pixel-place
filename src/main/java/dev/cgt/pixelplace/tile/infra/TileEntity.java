@@ -61,7 +61,8 @@ public class TileEntity {
 
         TileEntity entity = new TileEntity();
         entity.id = new TileId(key.z(), key.tx(), key.ty());
-        entity.data = Arrays.copyOf(pixels, pixels.length);
+        // snapshot accessor가 반환한 독립 복사본의 소유권을 entity로 이전
+        entity.data = pixels;
         entity.tileVersion = source.tileVersion();
         return entity;
     }
