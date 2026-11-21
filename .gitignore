@@ -87,3 +87,5 @@ out/
 !/docs/assets/portfolio/spectator-realtime.png
 !/docs/assets/portfolio/reconnect-disconnected.png
 !/docs/assets/portfolio/reconnect-restored.png
+
+/docs/
