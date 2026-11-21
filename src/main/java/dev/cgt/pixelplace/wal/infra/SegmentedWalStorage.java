@@ -14,7 +14,9 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.Closeable;
+import java.nio.channels.Channels;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -27,8 +29,10 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -47,6 +51,11 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
     private final WalFileDurability durability;
     private WalFileDurability.DirectoryProof preparedDirectory;
     private ScanResult recoveryScan;
+    // 전체 검증 또는 이 writer의 성공한 append로 증명된 파일군. 읽기 후보는 commit 전까지 seek를 허가하지 않음
+    private final Map<Long, FileStamp> verifiedFiles = new HashMap<>();
+    private Position candidate;
+    private Position confirmed;
+    private long highestConfirmed;
     private boolean poisoned;
     private boolean closed;
     private FileChannel channel;
@@ -77,7 +86,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         }
     }
 
-    /** 모든 파일 검증·자원 종료 뒤 checkpoint 초과 record와 실제 전체 tail 반환 */
+    /** 확정된 같은 checkpoint의 검증된 prefix만 건너뛰고 실제 tail까지 읽음 */
     public synchronized WalReplayBatch readAfter(long checkpoint) {
         requireUsable();
         if (checkpoint < 0) {
@@ -86,8 +95,11 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         }
         try {
             validateActive();
-            ScanResult result = scan(checkpoint);
+            FileSet files = inspectForScan();
+            Position start = confirmed != null && confirmed.seq() == checkpoint ? confirmed : null;
+            ScanResult result = scan(files, checkpoint, start, true);
             recoveryScan = result;
+            candidate = result.tail();
             return result.batch();
         } catch (IOException | RuntimeException exception) {
             throw fail(exception);
@@ -107,19 +119,21 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         try {
             boolean newlyPrepared = ensurePreparedDirectory();
             List<SegmentFile> current = inspect();
-            if (!current.equals(accepted.segments().stream().map(SegmentFacts::file).toList())) {
+            if (!current.equals(accepted.source().files())) {
                 throw new IOException("Scanned WAL file set changed before recovery preparation");
             }
-            for (FileStamp stamp : accepted.stamps()) {
+            for (FileStamp stamp : accepted.source().stamps()) {
                 if (!stamp.equals(fileStamp(stamp.path()))) throw new IOException("Scanned WAL identity or attributes changed");
             }
-            for (FileStamp stamp : accepted.stamps()) {
+            for (FileStamp stamp : accepted.source().stamps()) {
                 measuredIo(PixelMeasurement.Operation.recovery_file_sync, () -> {
                     durability.syncRecoveredFile(stamp.path()); return null;
                 });
             }
-            if (!accepted.stamps().isEmpty() || !newlyPrepared) syncDirectory();
+            if (!current.isEmpty() || !newlyPrepared) syncDirectory();
             durableTail = validatedBatch.walLastEventSeq();
+            // 이 batch의 checkpoint는 startup DB view에서 확인됐고 모든 R/S까지 성공한 상태
+            publish(accepted.checkpoint(), accepted.match());
         } catch (IOException | RuntimeException | Error failure) {
             // 어떤 파일 R/close나 마지막 S라도 실패하면 뒤 파일·memory·READY로 진행 불가
             throw fail(failure);
@@ -141,7 +155,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         });
     }
 
-    /** 전체 scan·reader close 후 확정된 closed prefix만 삭제. 삭제 지연은 storage 고장과 구분 */
+    /** commit 통지 또는 재확인의 경계까지만 닫힌 prefix 삭제. 캐시 부재 시 먼저 전체 내용 검증 */
     @Override
     public synchronized WalRetentionResult deleteCommittedPrefix(long confirmedCheckpoint) {
         requireUsable();
@@ -151,26 +165,14 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         }
         try {
             validateActive();
-            // 반환 record는 불필요하지만 checkpoint 이하를 포함한 전체 내용 검증은 동일
-            ScanResult inspected = measuredScan(Long.MAX_VALUE, PixelMeasurement.Operation.retention_scan);
-            if (inspected.batch().walLastEventSeq() < confirmedCheckpoint) {
-                throw new IllegalStateException("Confirmed checkpoint exceeds actual WAL tail");
-            }
+            recoveryScan = null;
+            List<SegmentFile> eligible = measuredIo(PixelMeasurement.Operation.retention_scan,
+                    () -> deletionCandidates(confirmedCheckpoint));
             ensurePreparedDirectory();
-            long activeNumber = inspected.segments().getLast().file().number();
-            long tailNumber = inspected.segments().stream()
-                    .filter(segment -> segment.lastEventSeq() > 0)
-                    .reduce((previous, next) -> next).orElseThrow().file().number();
             int deleted = 0;
-            for (SegmentFacts segment : inspected.segments()) {
-                long number = segment.file().number();
-                if (number == activeNumber || number == tailNumber
-                        || segment.lastEventSeq() > confirmedCheckpoint) {
-                    // 첫 부적격 파일을 건너뛰면 연속 suffix와 미반영 record 보존을 깨뜨림
-                    break;
-                }
-                WalRetentionResult.DelayKind delay = deleteAndSynchronize(segment.file().path());
-                if (delay != null) return WalRetentionResult.delayed(deleted, number, delay);
+            for (SegmentFile segment : eligible) {
+                WalRetentionResult.DelayKind delay = deleteAndSynchronize(segment);
+                if (delay != null) return WalRetentionResult.delayed(deleted, segment.number(), delay);
                 deleted++;
             }
             return WalRetentionResult.completed(deleted);
@@ -180,7 +182,40 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         }
     }
 
-    private WalRetentionResult.DelayKind deleteAndSynchronize(Path file) throws IOException {
+    private List<SegmentFile> deletionCandidates(long checkpoint) throws IOException {
+        FileSet source = inspectForScan();
+        long lastEligible = confirmedPrefix(source, checkpoint);
+        List<SegmentFile> files = source.files();
+        // 빈 최신 파일이 있으면 바로 전 파일에 실제 tail이 있으므로 둘 다 보존
+        int protectedIndex = files.size() - (files.getLast().size() == 0 ? 2 : 1);
+        return files.subList(0, protectedIndex).stream().takeWhile(file -> file.number() <= lastEligible).toList();
+    }
+
+    private long confirmedPrefix(FileSet files, long checkpoint) throws IOException {
+        Position boundary = confirmed != null && confirmed.seq() == checkpoint ? confirmed : candidate;
+        if (boundary != null && boundary.seq() == checkpoint) {
+            publish(checkpoint, boundary);
+            FileStamp file = verifiedFiles.get(boundary.segment());
+            // 해당 EOF 파일이 이미 삭제됐으면 남은 suffix에는 그 이하의 파일이 없음
+            return file != null && file.size() == boundary.offset() ? boundary.segment() : boundary.segment() - 1;
+        }
+        ScanResult full = scan(files, checkpoint, null, false);
+        if (full.batch().walLastEventSeq() < checkpoint) {
+            throw new IllegalStateException("Confirmed checkpoint exceeds actual WAL tail");
+        }
+        publish(checkpoint, full.match());
+        return full.lastComplete();
+    }
+
+    private void publish(long checkpoint, Position position) {
+        if (checkpoint >= highestConfirmed) {
+            highestConfirmed = checkpoint;
+            confirmed = position;
+        }
+    }
+
+    private WalRetentionResult.DelayKind deleteAndSynchronize(SegmentFile segment) throws IOException {
+        Path file = segment.path();
         Throwable deletionFailure = null;
         try { deleteFile(file); }
         catch (IOException | SecurityException delayed) { deletionFailure = delayed; }
@@ -208,6 +243,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
             failure = WalIo.combine(failure, new IOException("WAL deletion name state is not durably settled"));
         }
         if (failure != null) WalIo.rethrow(WalIo.combine(deletionFailure, failure));
+        if (after.state() == WalFileDurability.NameState.ABSENT) verifiedFiles.remove(segment.number());
         if (deletionFailure instanceof SecurityException) return WalRetentionResult.DelayKind.SECURITY;
         return deletionFailure == null ? null : WalRetentionResult.DelayKind.IO;
     }
@@ -241,7 +277,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         if (channel == null) {
             try {
                 // scan-only 성공은 writer 초기화가 아님. 실제 첫 기록 직전에 전체 재검증
-                initial = measuredScan(0, PixelMeasurement.Operation.first_write_scan);
+                initial = measuredIo(PixelMeasurement.Operation.first_write_scan, () -> scan(inspectForScan(), 0, null, false));
             } catch (IOException | RuntimeException | Error failure) {
                 throw fail(failure);
             }
@@ -286,6 +322,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
                 measuredForce(PixelMeasurement.Operation.record_force, unforcedRecords);
                 durableTail = unforcedTail;
             }
+            rememberWrittenFile();
             measurement.walCompleted(records.size());
         } catch (IOException | RuntimeException | Error failure) {
             throw fail(failure);
@@ -294,13 +331,13 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
 
     private void adoptWriter(ScanResult initial) throws IOException {
         SegmentFile candidate;
-        if (initial.segments().isEmpty()) {
+        if (initial.source().files().isEmpty()) {
             // 기존 경로 충돌은 실패. 번호를 우회하거나 기존 파일을 덮어쓰지 않음
             channel = openFileChannel(basePath, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ, StandardOpenOption.WRITE);
             candidate = new SegmentFile(0, basePath, 0);
             measuredForce(PixelMeasurement.Operation.empty_force, 0);
         } else {
-            candidate = initial.segments().getLast().file();
+            candidate = initial.source().files().getLast();
             channel = openFileChannel(candidate.path(), StandardOpenOption.READ, StandardOpenOption.WRITE);
             measuredForce(PixelMeasurement.Operation.adoption_force, 0);
         }
@@ -319,6 +356,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         Path nextPath = segmentPath(next);
         channel.close();
         channel = null;
+        rememberWrittenFile();
         channel = openFileChannel(nextPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ, StandardOpenOption.WRITE);
         // active 게시 전 candidate도 소유하여 empty force 실패 시 반드시 close 시도
         measuredForce(PixelMeasurement.Operation.empty_force, 0);
@@ -335,6 +373,40 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
             // 열린 handle만 검사하면 unlink된 파일에 계속 쓰거나 외부 크기 변조를 놓칠 수 있음
             throw new IllegalStateException("Adopted WAL active changed. segment=" + active.number());
         }
+        FileStamp known = verifiedFiles.get(active.number());
+        if (known != null && known.size() == active.size() && !Objects.equals(known.modified(), attributes.lastModifiedTime())) {
+            invalidatePositions();
+        }
+    }
+
+    // 이 writer가 force한 길이·수정 시각만 갱신. 기존 파일의 identity는 읽기·정리 때 다시 대조
+    private void rememberWrittenFile() throws IOException {
+        if (candidate == null && confirmed == null) return;
+        FileStamp known = verifiedFiles.get(active.number());
+        String identity = known == null ? durability.fileIdentity(active.path()) : known.identity();
+        var attributes = readAttributes(active.path());
+        if (attributes.size() != active.size()) throw new IOException("WAL size changed after write");
+        verifiedFiles.put(active.number(), new FileStamp(active.path(), identity, active.size(), attributes.lastModifiedTime()));
+    }
+
+    private FileSet inspectForScan() throws IOException {
+        List<SegmentFile> files = inspect();
+        List<FileStamp> stamps = new ArrayList<>(files.size());
+        boolean same = files.size() == verifiedFiles.size();
+        for (SegmentFile file : files) {
+            FileStamp stamp = fileStamp(file.path());
+            if (stamp.size() != file.size()) throw new IOException("WAL size changed during scan");
+            stamps.add(stamp);
+            same &= stamp.equals(verifiedFiles.get(file.number()));
+        }
+        if (!same) invalidatePositions();
+        return new FileSet(files, List.copyOf(stamps));
+    }
+
+    private void invalidatePositions() {
+        candidate = null;
+        confirmed = null;
+        verifiedFiles.clear();
     }
 
     /** 단일 Spring 종료 owner. 종료를 먼저 고정해 반복 종료·대기 호출의 재open 차단 */
@@ -344,6 +416,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         if (closed) return;
         closed = true;
         recoveryScan = null;
+        invalidatePositions();
         FileChannel owned = channel;
         channel = null;
         if (owned != null) {
@@ -356,26 +429,62 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         }
     }
 
-    private ScanResult scan(long checkpoint) throws IOException {
+    private ScanResult scan(FileSet source, long checkpoint, Position start, boolean collect) throws IOException {
         recoveryScan = null;
-        List<SegmentFile> files = inspect();
-        List<FileStamp> stamps = new ArrayList<>();
-        List<SegmentFacts> facts = new ArrayList<>();
         List<WalRecord> records = new ArrayList<>();
-        long tail = 0;
-        for (SegmentFile file : files) {
-            FileStamp stamp = fileStamp(file.path());
-            if (stamp.size() != file.size()) throw new IOException("WAL size changed during scan");
-            validateNewline(file);
-            final long previousTail = tail;
-            BufferedReader reader = openReader(file.path());
-            SegmentFacts read = using(reader, () -> readRecords(reader, file, checkpoint, previousTail, records));
-            facts.add(read);
-            if (read.lastEventSeq() > 0) tail = read.lastEventSeq();
-            if (!stamp.equals(fileStamp(file.path()))) throw new IOException("WAL file changed during scan");
-            stamps.add(stamp);
+        Position tail = start;
+        Position match = start;
+        long lastComplete = -1;
+        for (int i = 0; i < source.files().size(); i++) {
+            SegmentFile file = source.files().get(i);
+            FileStamp stamp = source.stamps().get(i);
+            long offset = start != null && start.segment() == file.number() ? start.offset() : 0;
+            boolean scannedPrefix = start != null && (file.number() < start.segment()
+                    || file.number() == start.segment() && offset == file.size());
+            if (!scannedPrefix) {
+                validateNewline(file);
+                long previous = tail == null ? 0 : tail.seq();
+                long line = offset == 0 ? 0 : start.line();
+                BufferedReader reader = openReader(file.path(), offset);
+                ReadEnd read = using(reader, () -> readRecords(reader, file, checkpoint, previous, line,
+                        collect ? records : null));
+                if (read.line() > line) {
+                    tail = new Position(read.seq(), file.number(), file.size(), read.line());
+                    if (read.matchLine() > 0) {
+                        match = read.seq() == checkpoint ? tail : new Position(checkpoint, file.number(),
+                                offsetAfterLine(file.path(), read.matchLine()), read.matchLine());
+                    }
+                }
+                if (!stamp.equals(fileStamp(file.path()))) throw new IOException("WAL file changed during scan");
+            }
+            if (tail != null && tail.seq() <= checkpoint) lastComplete = file.number();
+            verifiedFiles.put(file.number(), stamp);
         }
-        return new ScanResult(List.copyOf(facts), new WalReplayBatch(records, tail), List.copyOf(stamps));
+        return new ScanResult(source, new WalReplayBatch(records, tail == null ? 0 : tail.seq()),
+                checkpoint, match, tail, lastComplete);
+    }
+
+    // cold scan에서 checkpoint가 파일 중간일 때만 사용. 기존 readLine의 LF·CRLF·CR을 실제 UTF-8 바이트로 계수
+    private long offsetAfterLine(Path path, long targetLine) throws IOException {
+        var input = new BufferedInputStream(Files.newInputStream(path));
+        return using(input, () -> {
+            long offset = 0;
+            long lines = 0;
+            while (lines < targetLine) {
+                int value = input.read();
+                if (value < 0) throw new IOException("Scanned WAL record boundary disappeared");
+                offset++;
+                if (value == '\r') {
+                    input.mark(1);
+                    if (input.read() == '\n') offset++;
+                    else input.reset();
+                    lines++;
+                } else if (value == '\n') {
+                    lines++;
+                }
+            }
+            return offset;
+        });
     }
 
     private FileStamp fileStamp(Path path) throws IOException {
@@ -401,18 +510,10 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         finally { measurement.endPreserving(scope, failure == null ? PixelMeasurement.Outcome.success : PixelMeasurement.Outcome.failure, failure); }
     }
 
-    private ScanResult measuredScan(long checkpoint, PixelMeasurement.Operation operation) throws IOException {
-        var scope = measurement.begin(operation); Throwable failure = null;
-        try { return scan(checkpoint); }
-        catch (IOException | RuntimeException | Error problem) { failure = problem; throw problem; }
-        finally { measurement.endPreserving(scope, failure == null ? PixelMeasurement.Outcome.success : PixelMeasurement.Outcome.failure, failure); }
-    }
-
-    private SegmentFacts readRecords(BufferedReader reader, SegmentFile file, long checkpoint,
-                                     long previousTail, List<WalRecord> records) throws IOException {
+    private ReadEnd readRecords(BufferedReader reader, SegmentFile file, long checkpoint,
+                                long previousTail, long lineNumber, List<WalRecord> records) throws IOException {
         long tail = previousTail;
-        long first = 0;
-        long lineNumber = 0;
+        long matchLine = 0;
         String line;
         while (true) {
             try {
@@ -436,11 +537,11 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
                 throw new IllegalStateException("WAL eventSeq is not strictly increasing. segment="
                         + file.number() + ", lineNumber=" + lineNumber);
             }
-            if (first == 0) first = record.eventSeq();
             tail = record.eventSeq();
-            if (tail > checkpoint) records.add(record);
+            if (tail == checkpoint) matchLine = lineNumber;
+            if (tail > checkpoint && records != null) records.add(record);
         }
-        return new SegmentFacts(file, first, first == 0 ? 0 : tail);
+        return new ReadEnd(tail, lineNumber, matchLine);
     }
 
     private void validateNewline(SegmentFile file) throws IOException {
@@ -530,6 +631,7 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
     private RuntimeException fail(Throwable failure) {
         poisoned = true;
         recoveryScan = null;
+        invalidatePositions();
         FileChannel owned = channel;
         channel = null;
         if (owned != null) {
@@ -599,6 +701,17 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
         return Files.newBufferedReader(path, StandardCharsets.UTF_8);
     }
 
+    BufferedReader openReader(Path path, long offset) throws IOException {
+        if (offset == 0) return openReader(path);
+        FileChannel input = FileChannel.open(path, StandardOpenOption.READ);
+        try {
+            input.position(offset);
+            return new BufferedReader(Channels.newReader(input, StandardCharsets.UTF_8.newDecoder(), -1));
+        } catch (IOException | RuntimeException | Error failure) {
+            return using(input, () -> { throw failure; });
+        }
+    }
+
     void createDirectories(Path directory) throws IOException {
         Files.createDirectories(directory);
     }
@@ -608,7 +721,10 @@ public class SegmentedWalStorage implements AutoCloseable, WalSegmentRetention {
     }
 
     record SegmentFile(long number, Path path, long size) { }
-    private record SegmentFacts(SegmentFile file, long firstEventSeq, long lastEventSeq) { }
+    private record Position(long seq, long segment, long offset, long line) { }
+    private record ReadEnd(long seq, long line, long matchLine) { }
     private record FileStamp(Path path, String identity, long size, java.nio.file.attribute.FileTime modified) { }
-    private record ScanResult(List<SegmentFacts> segments, WalReplayBatch batch, List<FileStamp> stamps) { }
+    private record FileSet(List<SegmentFile> files, List<FileStamp> stamps) { }
+    private record ScanResult(FileSet source, WalReplayBatch batch, long checkpoint,
+                              Position match, Position tail, long lastComplete) { }
 }

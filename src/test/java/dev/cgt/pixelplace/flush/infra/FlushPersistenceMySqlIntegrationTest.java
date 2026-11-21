@@ -56,6 +56,8 @@ import dev.cgt.pixelplace.wal.infra.FileWalReplaySource;
 import dev.cgt.pixelplace.wal.infra.SegmentedWalStorage;
 import dev.cgt.pixelplace.wal.infra.WalProperties;
 import dev.cgt.pixelplace.wal.infra.MySqlRetentionTestStorage;
+import dev.cgt.pixelplace.wal.infra.WalTestJvm;
+import dev.cgt.pixelplace.wal.infra.WindowsWalFileDurability;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DynamicTest;
@@ -63,6 +65,9 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -78,6 +83,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestContextManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -126,6 +132,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1802,6 +1809,111 @@ class FlushPersistenceMySqlIntegrationTest {
         executeGuardedUpdate(
                 "INSERT INTO wal_checkpoint(checkpoint_name, last_flushed_event_seq) VALUES ('main', 0)"
         );
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    @EnabledIfSystemProperty(named = "spring.datasource.url", matches = "jdbc:mysql://127[.]0[.]0[.]1:3307/pixel_place_test[?].*")
+    void newJvmRecoversUnflushedSuffixAfterDbCommitBeforeCursorPublication() throws Exception {
+        prepareInitialized(KEY_A, KEY_B);
+        Path wal = tempDirectory.resolve("commit-window.wal");
+        long writer = WalTestJvm.verifiedRun(CommitWindowJvm.class, 73, "WAL_CRASH", "write", wal.toString());
+        var stored = new ArrayList<WalRecord>();
+        for (Path file : walFiles(wal)) stored.addAll(readFileRecords(file));
+        assertEquals(List.of(1L, 2L, 3L, 4L), eventSequences(stored));
+        assertEquals(4, walFiles(wal).size());
+        byte[] committed = ZERO_TILE.clone();
+        committed[0] = 29;
+        assertDatabaseState(2, List.of(1L, 2L), committed, 2, ZERO_TILE, 0);
+        assertPersistedRecords(stored.subList(0, 2));
+
+        long recovery = WalTestJvm.verifiedRun(CommitWindowJvm.class, 0, "WAL_RECOVERED", "recover", wal.toString());
+        assertNotEquals(writer, recovery);
+        assertDatabaseState(4, eventSequences(stored), recoveredPixels(), 4, ZERO_TILE, 0);
+        assertPersistedRecords(stored);
+        assertEquals(List.of(segment(wal, 3)), walFiles(wal));
+        assertEquals(List.of(stored.getLast()), readFileRecords(segment(wal, 3)));
+    }
+
+    private static byte[] recoveredPixels() {
+        byte[] pixels = ZERO_TILE.clone();
+        pixels[0] = 41;
+        pixels[1] = 53;
+        return pixels;
+    }
+
+    /** 전용 3307과 부모 시험의 임시 WAL만 공유. JUnit의 schema 초기화는 부모에서 한 번만 실행 */
+    public static final class CommitWindowJvm {
+        public static void main(String[] args) throws Exception {
+            Path wal = Path.of(args[1]);
+            Path tempRoot = Path.of(System.getProperty("java.io.tmpdir")).toRealPath().getParent();
+            assertTrue(wal.getParent().toRealPath().startsWith(tempRoot));
+            assertEquals("commit-window.wal", wal.getFileName().toString());
+            System.setProperty("spring.datasource.url",
+                    "jdbc:mysql://127.0.0.1:3307/pixel_place_test?serverTimezone=Asia/Seoul&characterEncoding=UTF-8");
+            System.setProperty("spring.jpa.properties.hibernate.show_sql", "false");
+            System.setProperty("logging.level.root", "ERROR");
+            // IPC에는 검증된 경계만 기록. Spring/Hibernate의 표준 출력은 자식의 결과로 사용하지 않음
+            var evidence = System.out;
+            System.setOut(new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
+            var context = new TestContextManager(FlushPersistenceMySqlIntegrationTest.class).getTestContext()
+                    .getApplicationContext();
+            try {
+                var fixture = new FlushPersistenceMySqlIntegrationTest();
+                context.getAutowireCapableBeanFactory().autowireBean(fixture);
+                assertEquals(3307, fixture.jdbcTemplate.queryForObject("SELECT @@port", Integer.class));
+                assertEquals(CATALOG, fixture.jdbcTemplate.queryForObject("SELECT DATABASE()", String.class));
+                fixture.runCommitWindow(args[0], wal, evidence);
+            } finally {
+                ((org.springframework.context.ConfigurableApplicationContext) context).close();
+            }
+        }
+    }
+
+    private void runCommitWindow(String action, Path wal, java.io.PrintStream evidence) throws Exception {
+        var mapper = new ObjectMapper();
+        var properties = new WalProperties();
+        properties.setActiveFile(wal);
+        properties.setMaxSegmentBytes(1); // 레코드마다 회전해 조기 삭제 여부를 디스크에서 판정
+        var storage = new SegmentedWalStorage(properties, new WalRecordParser(mapper), new WalRecordJsonCodec(mapper),
+                dev.cgt.pixelplace.measurement.Measurements.disabled(), new WindowsWalFileDurability());
+        if (action.equals("write")) {
+            var owner = new AtomicReference<FreshRuntimeGraph>();
+            FlushTransactionExecutor crashAfterCommit = plan -> {
+                assertEquals(2, plan.flushTargetEventSeq());
+                assertEquals(3, owner.get().write(7, 0, 0, 41).eventSeq());
+                assertEquals(4, owner.get().write(7, 1, 0, 53).eventSeq());
+                var result = transactionExecutor.execute(plan);
+                assertEquals(FlushTransactionOutcome.COMMITTED, result.outcome());
+                assertEquals(2, checkpoint());
+                evidence.println("WAL_CRASH checkpoint=2 captured=1,2 durableSuffix=3,4 beforeWorkerNotification=true");
+                evidence.flush();
+                Runtime.getRuntime().halt(73);
+                throw new AssertionError("Test JVM unexpectedly survived halt");
+            };
+            try (var runtime = createFreshRuntime(wal, null, false, storage, crashAfterCommit)) {
+                owner.set(runtime);
+                runtime.recover();
+                assertEquals(1, runtime.write(7, 0, 0, 17).eventSeq());
+                assertEquals(2, runtime.write(7, 0, 0, 29).eventSeq());
+                runtime.flush();
+                throw new AssertionError("Crash boundary was not reached");
+            }
+        }
+        assertEquals("recover", action);
+        try (var runtime = createFreshRuntime(wal, null, false, storage, transactionExecutor)) {
+            assertEquals(2, checkpoint());
+            runtime.recover();
+            assertTrue(runtime.serviceReadiness.isReady());
+            assertEquals(4, runtime.eventSeqManager.currentLastIssued());
+            assertMemoryState(runtime, recoveredPixels(), 4, ZERO_TILE, 0);
+            assertEquals(List.of(3L, 4L), eventSequences(runtime.fileWalReplaySource.readAfter(2).records()));
+            assertEquals(4, walFiles(wal).size());
+            assertEquals(FlushRunResult.COMMITTED, runtime.flush());
+            assertEquals(FlushRunResult.NO_OP, runtime.flush());
+            assertDatabaseState(4, List.of(1L, 2L, 3L, 4L), recoveredPixels(), 4, ZERO_TILE, 0);
+            evidence.println("WAL_RECOVERED dbStart=2 replay=3,4 dbEnd=4 pixel0=41 pixel1=53 tileVersion=4 nextFlush=NO_OP");
+        }
     }
 
     private void prepareBootstrap() {

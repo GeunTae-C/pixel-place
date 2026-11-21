@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** test-owned JVM의 절대 JDK/classpath/temp·유한 IPC·종료 증거. 기존 프로세스에는 접근하지 않음 */
-final class WalTestJvm implements AutoCloseable {
+public final class WalTestJvm implements AutoCloseable {
     final Process process;
     final Path evidence;
     final ExecutorService reader=Executors.newSingleThreadExecutor();
@@ -16,6 +16,16 @@ final class WalTestJvm implements AutoCloseable {
 
     WalTestJvm(Class<?> main, String... arguments) throws Exception {
         this(WalTestJvm::writeIdentity, main, arguments);
+    }
+
+    /** 별도 DB 통합 fixture에서도 같은 자식 소유권·marker·실제 종료코드 검증을 재사용 */
+    public static long verifiedRun(Class<?> main, int expectedExit, String marker, String... arguments) throws Exception {
+        try (var child = new WalTestJvm(main, arguments)) {
+            String observed = child.matching(marker);
+            child.expectExit(expectedExit);
+            System.out.println(observed);
+            return child.process.pid();
+        }
     }
 
     // 시작 후 증거 저장 실패도 이미 소유한 child의 정상 종료 책임을 없애지 못함

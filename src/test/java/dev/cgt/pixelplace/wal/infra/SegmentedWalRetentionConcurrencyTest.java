@@ -194,6 +194,45 @@ class SegmentedWalRetentionConcurrencyTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackKeepsPreviousBytePositionAndOnlyExactReconciliationCanAdvanceIt(boolean committed) throws Exception {
+        Path wal = directory.resolve("outcome");
+        try (var storage = spy(storage(wal, 4096))) {
+            var f = fixture(storage);
+            f.write();
+            assertEquals(FlushRunResult.COMMITTED, f.worker.flushOnce());
+            long firstEnd = Files.size(wal);
+            f.write();
+            when(f.manager.getTransaction(any())).thenThrow(new IllegalStateException("before body")).thenReturn(f.status);
+            assertThrows(FlushPersistenceRolledBackException.class, f.worker::flushOnce);
+            assertOnlyFirstIsPublished(storage, wal, firstEnd);
+
+            doThrow(new IllegalStateException("commit response lost")).when(f.manager).commit(f.status);
+            assertThrows(AmbiguousFlushCommitException.class, f.worker::flushOnce);
+            assertOnlyFirstIsPublished(storage, wal, firstEnd);
+            f.checkpoint.set(committed ? 2 : 1);
+            when(f.probe.probe()).thenReturn(new FlushDbState(f.checkpoint.get(), DbBootstrapState.INITIALIZED));
+            assertEquals(committed ? FlushRunResult.RECONCILED_COMMIT : FlushRunResult.RECONCILED_ROLLBACK,
+                    f.worker.flushOnce());
+            if (committed) {
+                clearInvocations(storage);
+                assertTrue(storage.readAfter(2).records().isEmpty());
+                verify(storage, never()).openReader(any(), anyLong());
+            } else {
+                assertOnlyFirstIsPublished(storage, wal, firstEnd);
+            }
+        }
+    }
+
+    private void assertOnlyFirstIsPublished(SegmentedWalStorage storage, Path wal, long firstEnd) throws IOException {
+        clearInvocations(storage);
+        assertEquals(List.of(2L), storage.readAfter(1).records().stream().map(record -> record.eventSeq()).toList());
+        verify(storage).openReader(wal, firstEnd);
+        assertTrue(storage.readAfter(2).records().isEmpty());
+        verify(storage).openReader(wal, 0);
+    }
+
     private static void parked(Thread thread) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadline) Thread.onSpinWait();
