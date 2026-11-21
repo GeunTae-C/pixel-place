@@ -7,8 +7,11 @@ function Assert-PixelPlaceExecutionEnvironment {
 }
 
 # 별칭·reparse를 통한 데이터/증거 영역 우회 차단. 없는 경로도 존재하는 모든 부모 확인
-function Assert-PixelPlaceWorkPath([string]$Path) {
-    if($Path -notmatch '^[CFcf]:[\\/]' -or $Path.Substring(2).Contains(':')){throw 'C/F absolute execution path required'}
+function Assert-PixelPlaceWorkPath([string]$Path, [switch]$DemoWal) {
+    if ($DemoWal) {
+        # G는 데모 보드별 WAL에만 허용. 아래 정규화·별칭·reparse 검사는 동일하게 적용
+        if ($Path -notmatch '\AG:[\\/]pixel-place-wal[\\/]demo[\\/][^\\/:]+[\\/]pixel-place\.wal\z') { throw 'Dedicated demo WAL path required' }
+    } elseif ($Path -notmatch '^[CFcf]:[\\/]' -or $Path.Substring(2).Contains(':')) { throw 'C/F absolute execution path required' }
     $full=[IO.Path]::GetFullPath($Path)
     if($full -ne $Path.Replace('/','\').TrimEnd('\')){throw 'Normalized work path required'}
     foreach($part in $full.Substring(3).Split('\')){

@@ -16,8 +16,8 @@ import java.nio.file.Path;
 @ConfigurationProperties(prefix = "pixel-place.wal")
 public class WalProperties implements EnvironmentAware {
 
-    private Path activeFile = Path.of("./data/wal/pixel-place.wal");
-    private long maxSegmentBytes = 33554432L;
+    private Path activeFile = Path.of("G:/pixel-place-wal/runtime/pixel-place.wal");
+    private long maxSegmentBytes = 4_194_304L;
     private Environment environment;
 
     @Override

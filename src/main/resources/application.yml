@@ -58,8 +58,8 @@ pixel-place:
     provider-callback-uri: http://localhost:8080/login/oauth2/code/kakao
     cookie-secure: false
   wal:
-    active-file: ${PIXEL_PLACE_WAL_ACTIVE_FILE:F:/pixel-place-wal/runtime/pixel-place.wal}
-    max-segment-bytes: 33554432
+    active-file: ${PIXEL_PLACE_WAL_ACTIVE_FILE:G:/pixel-place-wal/runtime/pixel-place.wal}
+    max-segment-bytes: 4194304
   flush:
     fixed-delay: 1s
 

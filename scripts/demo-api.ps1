@@ -1,7 +1,7 @@
 # 분리 확인된 19-2 데모 DB/WAL 쌍의 production 앱 실행. 초기화·DDL·보안 우회 책임 없음
 param(
     [string]$SessionId = ('phase19-demo-' + (Get-Date -Format 'yyyyMMdd-HHmmss')),
-    [string]$Jar = 'F:/pixel-place-work/sessions/phase19-2-20261019/build/libs/pixel-place-0.0.1-SNAPSHOT.jar'
+    [string]$Jar = 'F:/pixel-place-work/projects/pixel-place/build/libs/pixel-place-0.0.1-SNAPSHOT.jar'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -27,11 +27,14 @@ foreach ($name in @('DB_PASSWORD','KAKAO_CLIENT_ID','KAKAO_CLIENT_SECRET','PIXEL
 }
 if (-not (Test-Path -LiteralPath $Jar -PathType Leaf)) { throw 'Build the current source JAR on F first' }
 Assert-PixelPlaceWorkPath $Jar
-if ($Jar -notlike 'F:/*') { throw 'Demo build must be on F' }
-Assert-PixelPlaceWorkPath $config.walFile
-if ($config.walFile -notlike 'F:/pixel-place-wal/demo/*/pixel-place.wal') { throw 'Dedicated demo WAL path required' }
-foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='java.exe'")) {
-    if (-not $process.CommandLine -or $process.CommandLine -match 'pixel-place.*\.jar|PixelPlaceApplication') {
+if ($Jar -notmatch '^F:[\\/]') { throw 'Demo build must be on F' }
+Assert-PixelPlaceWorkPath $config.walFile -DemoWal
+foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='java.exe' or Name='javaw.exe'")) {
+    $command = $process.CommandLine
+    # F 빌드 경로와 classpath JAR가 함께 보이는 Gradle 데몬은 앱의 WAL 소유자가 아님
+    if ($command -match '\sorg\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon\s+[0-9][\w.\-]*\s*$' -and
+        $command -notmatch 'PixelPlaceApplication|\s-jar\s') { continue }
+    if (-not $command -or $command -match 'pixel-place.*\.jar|PixelPlaceApplication') {
         throw 'Another application JVM or unknown Java owner; verify WAL ownership before starting'
     }
 }

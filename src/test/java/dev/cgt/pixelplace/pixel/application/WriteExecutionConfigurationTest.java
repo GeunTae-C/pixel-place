@@ -66,7 +66,8 @@ class WriteExecutionConfigurationTest {
                 .withUserConfiguration(FileWalAppender.class,PixelWriteService.class,EventSeqManager.class,ServiceReadiness.class,FlushBoundaryCoordinator.class)
                 .run(c->{assertNull(c.getStartupFailure());assertEquals(1,c.getBeansOfType(PixelWriteExecutor.class).size());
                     executor.set(c.getBean(PixelWriteExecutor.class));
-                    assertEquals("33554432",c.getEnvironment().getProperty("pixel-place.wal.max-segment-bytes"));
+                    assertEquals("4194304",c.getEnvironment().getProperty("pixel-place.wal.max-segment-bytes"));
+                    assertEquals("G:/pixel-place-wal/runtime/pixel-place.wal",c.getEnvironment().getProperty("pixel-place.wal.active-file"));
                     assertEquals(expected,c.getBean(WriteExecutionProperties.class).getMode());
                     if(expected.equals("group"))assertInstanceOf(GroupPixelWriteExecutor.class,executor.get());
                     else assertInstanceOf(SinglePixelWriteExecutor.class,executor.get());
