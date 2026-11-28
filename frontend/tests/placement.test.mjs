@@ -442,13 +442,45 @@ test("읽은429의 지연 본문 중 인증 변경은 거절을 보존하고 이
 test("같은 세션 focus 재검사는 진행 중 요청을 취소하거나 중복 전송하지 않음", async (t) => {
   const f = setup(t);
   const pending = f.placement.submit();
+  const notifications = f.states.length;
+  const sessionId = f.auth.getSessionId();
   f.auth.reconcile();
+  assert.equal(f.auth.acquireAccess().sessionId, sessionId);
+  assert.equal(f.auth.isCurrentSession(sessionId), true);
+  assert.equal(f.states.length, notifications);
   assert.equal(f.placement.getState().pending, true);
   assert.equal(f.calls[0].options.signal.aborted, false);
   f.calls[0].resolve(response());
   assert.equal(await pending, true);
   assert.equal(f.changes.length, 1);
   assert.equal(f.calls.length, 1);
+});
+
+test("같은 만료의 token 교체는 진행 요청을 취소하고 이전 쿨다운을 새 세션에 넘기지 않음", async (t) => {
+  for (const phase of ["pending", "accepted"]) await t.test(phase, async (t) => {
+    const f = setup(t);
+    const pending = f.placement.submit();
+    if (phase === "accepted") {
+      f.calls[0].resolve(response());
+      assert.equal(await pending, true);
+      assert.equal(f.placement.getState().cooldownKnown, true);
+    }
+    const previousAuth = f.auth.getState();
+    f.install("new-synthetic-access");
+    f.auth.reconcile();
+    assert.deepEqual(f.auth.getState(), previousAuth);
+    assert.equal(f.placement.getState().cooldownKnown, false);
+    assert.equal(f.placement.getState().pending, false);
+    assert.equal(f.placement.getState().canPlace, true);
+    if (phase === "pending") {
+      assert.equal(await pending, false);
+      assert.equal(f.calls[0].options.signal.aborted, true);
+      f.calls[0].resolve(response(401));
+      await settle();
+      assert.equal(f.auth.getState().status, "authenticated");
+    }
+    assert.equal(f.calls.length, 1);
+  });
 });
 
 test("logout·새 로그인·pagehide 뒤 늦은200·401·429는 현재 세션·안내·쿨다운을 덮지 않음", async (t) => {

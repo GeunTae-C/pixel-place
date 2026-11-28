@@ -150,7 +150,8 @@ function message(text, state, queryState = state) {
   notice.textContent = text;
   notice.parentElement.dataset.state = state;
   // 최신성 경고와 GET 결과는 별개. WS 단절 중 성공한 공개 조회를 실패로 표시하지 않음
-  connectionState.textContent = queryState === "error" ? "조회 실패" : queryState === "loading" ? "조회 중" : "조회 성공";
+  connectionState.textContent = queryState === "error" ? "조회 실패" : queryState === "preparing" ? "조회 준비"
+    : queryState === "loading" ? "조회 중" : "조회 성공";
 }
 
 function requestDraw() {
@@ -218,29 +219,28 @@ function draw() {
 
 function updateLoadState() {
   if (!loader || !pageActive) return;
-  const entries = view.visibleTiles().map((tile) => loader.get(tile.key));
-  const failed = entries.filter((entry) => entry?.state === "error");
-  const loading = entries.filter((entry) => !entry || entry.state === "loading");
-  const ready = entries.length - failed.length - loading.length;
+  const { total, ready, failed, loading, complete } = loader.getVisibleState();
   const state = realtime?.getState();
   const connected = state?.status === "connected";
-  realtime?.setSynchronized(connected && entries.length > 0 && !failed.length && !loading.length);
+  realtime?.setSynchronized(connected && complete);
   realtimeState.textContent = connected ? "실시간 연결됨"
     : state?.status === "exhausted" ? "실시간 미연결 · 재시도 소진"
       : state?.failureSeen ? "실시간 연결 끊김 · 재연결 중" : "실시간 연결 중";
   if (!queriesAllowed) {
     message("실시간 연결을 기다리는 중입니다. 연결 실패 확인 후에는 현재 보드를 공개 조회합니다.", "loading");
-  } else if (failed.length) {
-    message(`최신 상태 확인 필요 · 타일 ${failed.length}개 조회 실패${loading.length ? ` · ${loading.length}개 조회 중` : ""}. 다시 불러오기로 재시도하세요.`, "error");
-  } else if (loading.length) {
-    message(`${connected ? "화면 동기화 중" : "최신 상태 확인 필요"} · 현재 영역 ${ready}/${entries.length}개 조회 완료.`, "loading");
+  } else if (total === 0) {
+    message("현재 영역의 타일 조회를 준비 중입니다.", "loading", "preparing");
+  } else if (failed > 0) {
+    message(`최신 상태 확인 필요 · 타일 ${failed}개 조회 실패${loading > 0 ? ` · ${loading}개 조회 중` : ""}. 다시 불러오기로 재시도하세요.`, "error");
+  } else if (loading > 0) {
+    message(`${connected ? "화면 동기화 중" : "최신 상태 확인 필요"} · 현재 영역 ${ready}/${total}개 조회 완료.`, "loading");
   } else if (!connected) {
     message(`최신 상태 확인 필요 · 현재 영역 ${ready}개 공개 조회 완료. ${state?.status === "exhausted" ? "자동 재시도가 끝났습니다. 다시 불러오기를 눌러 주세요." : "실시간 재연결을 시도합니다."}`, "error", "ready");
   } else {
     message(`현재 영역 ${ready}개 조회 완료. 좌표와 색상을 선택하세요.`, "ready");
   }
   if (state?.protocolError) notice.textContent = `수신 메시지 확인 실패 · ${notice.textContent}`;
-  board.setAttribute("aria-busy", String(loading.length > 0));
+  board.setAttribute("aria-busy", String(!queriesAllowed || total === 0 || loading > 0));
   requestDraw();
 }
 

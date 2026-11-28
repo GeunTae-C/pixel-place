@@ -10,8 +10,9 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 function storageFixture(values = {}) {
   const valuesByKey = new Map(Object.entries(values));
   return {
-    values: valuesByKey, failRead: false, failWrite: false, failRemove: new Set(), removed: [],
+    values: valuesByKey, failRead: false, failWrite: false, failRemove: new Set(), removed: [], reads: 0,
     getItem(key) {
+      this.reads += 1;
       if (this.failRead) throw new Error("synthetic storage read failure");
       return this.values.get(key) ?? null;
     },
@@ -566,4 +567,66 @@ test("보호 요청 Access 취득과 소유권 확인은 지연 timer와 무관�
   assert.equal(fixture.auth.acquireAccess(), null);
   assert.equal(fixture.auth.isCurrentSession(old.sessionId), false);
   assertSignedOut(fixture, "expired");
+});
+
+test("최초 비로그인 알림은 보내고 같은 상태 재검사는 생략하되 로그아웃 안내 변경은 통지", async (t) => {
+  const f = setup(t);
+  assert.equal(f.snapshots.length, 0);
+  await f.auth.initialize("http://localhost:3000/");
+  assert.deepEqual(f.snapshots, [{ status: "signedOut", message: "로그인 전", expiresAt: null }]);
+  f.auth.reconcile();
+  assert.equal(f.auth.acquireAccess(), null);
+  assert.equal(f.auth.isCurrentSession(null), false);
+  assert.equal(f.snapshots.length, 1);
+  f.auth.logout();
+  assert.equal(f.snapshots.length, 2);
+  assert.match(f.snapshots[1].message, /로그아웃되었습니다/);
+  f.auth.reconcile();
+  f.auth.suspend();
+  f.auth.resume();
+  assert.equal(f.snapshots.length, 2);
+  assert.deepEqual(f.auth.getState(), f.snapshots[1]);
+});
+
+test("같은 로그인 알림은 생략해도 매번 저장소를 읽고 읽기 실패·손상·절대 만료를 차단", async (t) => {
+  for (const failure of ["read-error", "malformed", "expired"]) await t.test(failure, async (t) => {
+    const f = setup(t, { values: { [AUTH_STORAGE_KEYS.session]: storedSession(START + 1000) } });
+    await f.auth.initialize("http://localhost:3000/");
+    const sessionId = f.auth.getSessionId();
+    const reads = f.storage.reads;
+    f.auth.reconcile();
+    assert.equal(f.auth.acquireAccess().sessionId, sessionId);
+    assert.equal(f.auth.isCurrentSession(sessionId), true);
+    assert.equal(f.storage.reads, reads + 3);
+    assert.equal(f.snapshots.length, 1);
+    if (failure === "read-error") f.storage.failRead = true;
+    if (failure === "malformed") f.storage.setItem(AUTH_STORAGE_KEYS.session, "{");
+    if (failure === "expired") f.clock.jump(1001);
+    assert.equal(f.auth.acquireAccess(), null);
+    assert.equal(f.auth.getSessionId(), null);
+    assert.equal(f.snapshots.length, 2);
+    assert.equal(f.snapshots[1].status, failure === "expired" ? "expired" : "error");
+    assert.equal(f.clock.timers.size, 0);
+  });
+});
+
+test("만료와 공개 문구가 같은 token 교체도 통지하며 이전401은 새 세션에 영향 없음", async (t) => {
+  const f = setup(t, { values: { [AUTH_STORAGE_KEYS.session]: storedSession() } });
+  await f.auth.initialize("http://localhost:3000/");
+  const old = f.auth.acquireAccess();
+  const previous = f.auth.getState();
+  f.storage.setItem(AUTH_STORAGE_KEYS.session, storedSession(START + 600000, "new-synthetic-access"));
+  const current = f.auth.acquireAccess();
+  assert.notEqual(current.sessionId, old.sessionId);
+  assert.deepEqual(f.auth.getState(), previous);
+  assert.equal(f.snapshots.length, 2);
+  assert.equal(Object.hasOwn(f.snapshots[1], "sessionId"), false);
+  assert.equal(Object.hasOwn(f.snapshots[1], "accessToken"), false);
+  assert.equal(f.auth.handleUnauthorized(old.sessionId), false);
+  assert.equal(f.auth.getSessionId(), current.sessionId);
+  assert.equal(f.snapshots.length, 2);
+  f.storage.setItem(AUTH_STORAGE_KEYS.session, storedSession(START + 500000, "new-synthetic-access"));
+  f.auth.reconcile();
+  assert.equal(f.snapshots.length, 3);
+  assert.equal(f.snapshots[2].expiresAt, START + 500000);
 });

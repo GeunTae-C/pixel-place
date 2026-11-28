@@ -54,6 +54,7 @@ export class AuthSession {
     this.needsCleanup = false;
     this.initialization = null;
     this.state = Object.freeze({ status: "signedOut", message: "로그인 전", expiresAt: null });
+    this.lastNotification = null;
   }
 
   getState() { return this.state; }
@@ -83,6 +84,11 @@ export class AuthSession {
 
   publish(status, message) {
     this.state = Object.freeze({ status, message, expiresAt: this.session?.expiresAt ?? null });
+    const previous = this.lastNotification;
+    // 인증 재검사는 유지하고 동일 알림만 생략. 공개 상태가 같아도 새 세션은 배치 소유권 정리가 필요
+    if (previous && previous.status === status && previous.message === message
+        && previous.expiresAt === this.state.expiresAt && previous.sessionId === this.sessionId) return this.state;
+    this.lastNotification = { ...this.state, sessionId: this.sessionId };
     this.onChange(this.state);
     return this.state;
   }
@@ -283,7 +289,7 @@ export class AuthSession {
       this.sessionId = null;
       this.stopExpiryTimer();
       if (this.state.status === "authenticated" || this.state.status === "checking") this.publish("signedOut", "로그인 전");
-      else this.onChange(this.state);
+      else this.publish(this.state.status, this.state.message);
       return this.state;
     }
     let session;
