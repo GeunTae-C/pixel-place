@@ -2,6 +2,7 @@ import { validateMetadata, pixelsToRgba, Viewport, PointerGesture, ZOOM_LEVELS, 
 import { TileLoader, REQUEST_TIMEOUT_MS } from "./tile-loader.mjs";
 import { AuthSession } from "./auth-session.mjs";
 import { PlacementController } from "./placement.mjs";
+import { createPlacementPanel } from "./placement-panel.mjs";
 import { RealtimeConnection } from "./realtime.mjs";
 import { parsePixelEvent } from "./exact-json.mjs";
 import { drawBoardOverlays } from "./board-overlays.mjs";
@@ -22,7 +23,7 @@ const auth = new AuthSession({
   navigate: (url) => {
     // 직접 로그인을 시작한 탭은 opener를 분리. 다른 창이 복사받은 sessionStorage와 구분
     if (window.opener) window.opener = null;
-    saveLoginBoardView(view, panelOpen, selected);
+    saveLoginBoardView(view, panel.open, selected);
     try { window.location.assign(url); }
     catch (error) { takeLoginBoardView(); throw error; }
   },
@@ -79,12 +80,6 @@ const realtimeState = document.querySelector("#realtime-state");
 const reloadButton = document.querySelector("#reload");
 const zoomIn = document.querySelector("#zoom-in");
 const zoomOut = document.querySelector("#zoom-out");
-const workspace = document.querySelector(".workspace");
-const toolsPanel = document.querySelector("#tools-panel");
-const panelToggle = document.querySelector("#panel-toggle");
-const PANEL_STORAGE_KEY = "pixel-place.panel-open";
-let panelOpen = readPreference(PANEL_STORAGE_KEY, false);
-const paletteElement = document.querySelector("#palette");
 const gesture = new PointerGesture();
 const images = new WeakMap();
 let metadata = null;
@@ -92,7 +87,6 @@ let view = null;
 let loader = null;
 let selected = null;
 let loginViewReturn = null;
-let selectedColor = null;
 let metadataRequest = null;
 let frame = 0;
 let realtime = null;
@@ -100,64 +94,19 @@ let pageActive = true;
 let queriesAllowed = false;
 let fallbackStarted = false;
 
-// 표시 설정 저장 실패는 인증 저장과 달리 조작을 막지 않으며 현재 탭의 선택을 유지
-function readPreference(key, fallback) {
-  try {
-    const value = window.localStorage.getItem(key);
-    return value === "true" ? true : value === "false" ? false : fallback;
-  } catch { return fallback; }
-}
-
-function savePreference(key, value) {
-  try { window.localStorage.setItem(key, String(value)); }
-  catch { /* 저장소 차단·용량 초과 시 메모리 설정으로 계속 사용 */ }
-}
-
-function updatePanel() {
-  const restoreFocus = !panelOpen && toolsPanel.contains(document.activeElement);
-  toolsPanel.hidden = !panelOpen;
-  workspace.dataset.panelOpen = String(panelOpen);
-  panelToggle.setAttribute("aria-expanded", String(panelOpen));
-  panelToggle.setAttribute("aria-label", `픽셀 배치 패널 ${panelOpen ? "닫기" : "열기"}`);
-  document.querySelector("#panel-arrow").textContent = panelOpen ? "▶" : "◀";
-  document.querySelector("#panel-label").hidden = panelOpen;
-  if (restoreFocus) panelToggle.focus({ preventScroll: true });
-}
-
-panelToggle.addEventListener("click", () => {
-  cancelGesture();
-  panelOpen = !panelOpen;
-  updatePanel();
-  savePreference(PANEL_STORAGE_KEY, panelOpen);
-});
-updatePanel();
+const panel = createPlacementPanel(updatePlacementContext);
 
 const placeButton = document.querySelector("#place-button");
-const placementNotice = document.querySelector("#placement-notice");
-const cooldownNotice = document.querySelector("#cooldown-notice");
 placement = new PlacementController({
   auth,
   apiBase: API_BASE,
   getViewGeneration: () => loader?.getGeneration(),
   onAccepted: (change, generation) => loader?.applyAccepted(change, generation),
-  onChange: (state) => {
-    placeButton.disabled = !state.canPlace;
-    placeButton.textContent = state.pending ? "배치 요청 중…" : "픽셀 배치";
-    placementNotice.textContent = state.message;
-    placementNotice.dataset.state = state.status;
-    if (state.remainingMillis > 0) {
-      const seconds = Math.ceil(state.remainingMillis / 1000);
-      cooldownNotice.textContent = `예상 남은 시간 ${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-    } else {
-      cooldownNotice.textContent = state.cooldownKnown
-        ? "예상 대기 시간이 끝났습니다. 최종 배치 가능 여부는 서버에서 확인합니다."
-        : "남은 대기 시간은 배치 요청 시 서버에서 확인합니다.";
-    }
-  },
+  onChange: panel.showPlacement,
 });
 
 function updatePlacementContext() {
-  placement.setContext({ metadata, selectedPixel: selected, selectedColor });
+  placement.setContext({ metadata, selectedPixel: selected, selectedColor: panel.selectedColor });
 }
 placeButton.addEventListener("click", () => placement.submit());
 let placementTimer = setInterval(() => placement.tick(), 500);
@@ -308,32 +257,6 @@ function resizeBoard() {
   refreshView();
 }
 
-function buildPalette() {
-  paletteElement.replaceChildren();
-  paletteElement.className = "palette-grid";
-  metadata.palette.forEach((color, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "palette-color";
-    button.style.backgroundColor = color;
-    button.style.setProperty("--color", color);
-    button.title = `${index}번 ${color}`;
-    button.setAttribute("aria-label", `${index}번 색상 ${color}`);
-    button.setAttribute("aria-pressed", "false");
-    button.addEventListener("click", () => {
-      if (selectedColor !== null) paletteElement.children[selectedColor].setAttribute("aria-pressed", "false");
-      selectedColor = index;
-      button.setAttribute("aria-pressed", "true");
-      const chip = document.createElement("span");
-      chip.className = "color-chip";
-      chip.style.backgroundColor = color;
-      document.querySelector("#selected-color").replaceChildren(chip, `${index} · ${color}`);
-      updatePlacementContext();
-    });
-    paletteElement.append(button);
-  });
-}
-
 async function loadMetadata() {
   if (!pageActive || metadataRequest) return;
   const controller = new AbortController();
@@ -355,10 +278,7 @@ async function loadMetadata() {
     metadata = result;
     const saved = loginView?.sessionId && loginView.sessionId === auth.getSessionId() ? loginView.saved : null;
     const restore = validLoginBoardView(saved, metadata.boardSize);
-    if (restore) {
-      panelOpen = saved.panelOpen;
-      updatePanel();
-    }
+    if (restore) panel.setOpen(saved.panelOpen);
     const { width, height } = viewportElement.getBoundingClientRect();
     view = new Viewport(metadata, width, height);
     if (restore) {
@@ -369,7 +289,7 @@ async function loadMetadata() {
       if (saved.selected) selectPixel(saved.selected);
     }
     loader = new TileLoader({ metadata, apiBase: API_BASE, onChange: updateLoadState });
-    buildPalette();
+    panel.setPalette(metadata.palette);
     updatePlacementContext();
     document.querySelector("#board-description").textContent = `${metadata.boardSize.toLocaleString()} × ${metadata.boardSize.toLocaleString()} · 원본 타일 조회`;
     document.querySelectorAll("[data-move]").forEach((button) => { button.disabled = false; });

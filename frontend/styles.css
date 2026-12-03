@@ -1,4 +1,4 @@
-/* 데스크톱 보드와 플로팅 조작부, 오른쪽 배치 패널 */
+/* 전체 화면 보드와 독립적으로 겹쳐지는 배치 패널 */
 :root {
   color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
@@ -49,19 +49,15 @@ button:disabled {
 }
 
 .workspace {
-  --panel-width: 280px;
-  --open-panel-width: 0px;
+  --board-button-size: 40px;
+  --right-inset: max(8px, env(safe-area-inset-right));
+  --bottom-inset: max(8px, env(safe-area-inset-bottom));
   position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-}
-.workspace[data-panel-open="true"] { --open-panel-width: var(--panel-width); }
-
-.board-panel, .tools-panel {
-  background: #fafbfc;
 }
 
 .board-panel {
@@ -70,6 +66,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: #fafbfc;
 }
 
 .canvas-viewport {
@@ -95,14 +92,14 @@ button:disabled {
 #board:focus-visible { outline: 3px solid #416da6; outline-offset: -3px; }
 #board.dragging { cursor: grabbing; }
 .board-actions, .zoom-controls { position: absolute; display: grid; gap: 10px; pointer-events: none; }
-.board-actions { top: 8px; right: calc(var(--open-panel-width) + 8px); grid-template-columns: 30px 30px; align-items: start; }
-.zoom-controls { left: 8px; bottom: 8px; }
+.board-actions { top: max(8px, env(safe-area-inset-top)); right: var(--right-inset); grid-template-columns: repeat(2, var(--board-button-size)); align-items: start; }
+.zoom-controls { left: max(8px, env(safe-area-inset-left)); bottom: var(--bottom-inset); }
 .board-button {
   position: relative;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: var(--board-button-size);
+  height: var(--board-button-size);
   padding: 0;
   line-height: 1;
   color: #161616;
@@ -111,8 +108,8 @@ button:disabled {
   box-shadow: 0 1px 4px #0003;
   pointer-events: auto;
 }
-.board-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.zoom-controls .board-button { width: 26px; height: 26px; font-size: 12px; font-weight: 700; }
+.board-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.zoom-controls .board-button { width: 35px; height: 35px; font-size: 16px; font-weight: 700; }
 .account { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 #auth-button:not([aria-expanded]) { background: #fee500; border-color: #e7d100; }
 #auth-button:not([aria-expanded]):hover:not(:disabled) { background: #f3db00; }
@@ -130,89 +127,183 @@ button:disabled {
 }
 #account-menu { padding: 3px; background: white; border: 1px solid #d6d6d6; border-radius: 5px; box-shadow: 0 2px 6px #0002; pointer-events: auto; }
 #logout { white-space: nowrap; border: 0; padding: 5px 10px; font-size: 13px; }
-.board-warnings { grid-column: 1 / -1; justify-self: end; width: max-content; max-width: min(300px, calc(100cqw - var(--open-panel-width) - 16px)); }
+.board-warnings { grid-column: 1 / -1; justify-self: end; width: max-content; max-width: min(300px, calc(100cqw - 16px)); }
 .board-warnings p { padding: 6px 9px; border: 1px solid #e4c4bc; border-radius: 5px; background: #fffaf8; color: #842d1e; font-size: 13px; overflow-wrap: anywhere; }
 .board-warnings p:not([hidden]) + p:not([hidden]) { margin-top: 4px; }
 .board-status p { margin-top: 3px; overflow-wrap: anywhere; }
 
-.panel-toggle { position: absolute; z-index: 3; right: 0; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; width: 36px; min-height: 64px; padding: 8px 4px; border-radius: 7px 0 0 7px; background: #fafbfc; box-shadow: -2px 1px 5px #24282d18; }
-.workspace[data-panel-open="true"] .panel-toggle { right: var(--panel-width); min-height: 48px; }
-#panel-label { font-size: 12px; writing-mode: vertical-rl; letter-spacing: 2px; }
-.movement-controls { display: flex; gap: 6px; margin-top: 8px; }
-.movement-controls button { flex: 1; min-height: 36px; padding: 4px 0; }
-
-.tools-panel {
+.placement-dock {
   position: absolute;
   z-index: 2;
-  inset-block: 0;
-  right: 0;
-  width: var(--panel-width);
-  padding: 16px;
-  border-left: 1px solid #cbd1d7;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  inset-inline: 0;
+  bottom: 8px;
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  width: min(352px, calc(100vw - 54px));
+  max-height: calc(100% - 8px - max(8px, env(safe-area-inset-top)));
+  margin-inline: auto;
 }
-.tool-section { margin-top: 12px; }
-.tool-section + .tool-section { padding-top: 12px; border-top: 1px solid #d9dee3; }
-.board-info p { margin-top: 3px; }
-.tools-panel > * { flex-shrink: 0; }
-.tools-panel .movement-section { margin-top: auto; padding-top: 12px; }
-.placement-section { margin-bottom: 16px; }
+.workspace[data-panel-open="false"] .placement-dock { width: max-content; }
 
-.palette-placeholder {
-  margin-top: 10px;
-  padding: 16px 12px;
-  border: 1px dashed #bec6cf;
+#panel-toggle {
+  color: #17213a;
+  background: #fff;
+  border: 1.5px solid #61738e;
+  box-shadow: 0 2px 5px rgba(18, 34, 66, 0.30);
+}
+.panel-toggle:has(#panel-timer:not([hidden])) { width: 60px; }
+#panel-timer { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+
+.tools-panel, #board-info-popover {
+  border: 1px solid #d2d6de;
+  border-radius: 12px;
+  background: white;
+  color: #181d26;
+  box-shadow: 0 3px 12px #19243b29, 0 1px 3px #19243b1a;
+  overscroll-behavior: contain;
+}
+.tools-panel {
+  --palette-columns: repeat(16, minmax(0, 1fr));
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  max-height: calc(100dvh - var(--bottom-inset) - 8px);
+  padding: 9px 12px 12px;
+}
+.tools-panel[data-mode="palette"], .tools-panel[data-mode="edit"] { height: min(530px, 74dvh); }
+.tools-panel > * { flex: none; }
+.panel-heading, .selection-row, #board-info-popover header { display: flex; align-items: center; gap: 8px; }
+.panel-heading { gap: 3px; padding-bottom: 5px; border-bottom: 1px solid #e1e4e9; }
+.panel-heading h2 { font-size: 16px; line-height: 1.3; }
+.panel-heading button, #board-info-close {
+  border: 0;
   border-radius: 5px;
-  text-align: center;
-  color: #626a73;
-  font-size: 14px;
-  background: #f1f3f5;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 2px 6px;
+  line-height: 1;
+}
+#edit-shortcuts, #edit-hint { margin-left: auto; }
+#edit-shortcuts { color: #194fc6; }
+#edit-hint { color: #626a73; font-size: 12px; }
+#panel-close { font-size: 23px; font-weight: 500; color: #434b58; }
+#board-info-close { margin-left: auto; }
+#board-info-toggle { color: #647184; }
+.selection-row { min-height: 26px; font-size: 14px; font-weight: 600; }
+.color-chip {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 1px solid #0003;
+  border-radius: 5px;
+}
+.color-chip[data-empty="true"] { border: 1px dashed #929ba8; background: #f5f6f8; }
+
+#shortcuts, .palette-grid { display: grid; align-items: start; }
+#shortcuts { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; }
+#shortcuts:not(:has(button)) { display: block; color: #626a73; font-size: 13px; }
+.shortcut-color, .palette-color {
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid #0003;
+  border-radius: 5px;
+  background-color: var(--color);
+}
+.shortcut-color:hover:not(:disabled), .palette-color:hover:not(:disabled) { background-color: var(--color); outline: 1px solid #424b60; }
+.shortcut-color[aria-pressed="true"], .palette-color[aria-pressed="true"] { outline: 2px solid #171e2c; outline-offset: 1px; }
+.shortcut-color:focus-visible, .palette-color:focus-visible { outline: 3px solid #2859bb; outline-offset: 1px; }
+.palette-grid, .palette-placeholder {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.palette-grid { grid-template-columns: var(--palette-columns); align-content: start; gap: 4px; }
+.palette-color { border-radius: 3px; }
+.palette-placeholder { color: #626a73; font-size: 14px; }
+
+.panel-actions { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 7px; }
+.panel-actions button {
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 3px;
+  border-radius: 7px;
+  border-color: #cdd2db;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+}
+#place-button:not(:disabled), #save-shortcuts:not(:disabled) { background: #1555d7; border-color: #1555d7; color: #fff; }
+#place-button:hover:not(:disabled), #save-shortcuts:hover:not(:disabled) { background: #1045af; }
+.panel-actions button:disabled { color: #626c7c; background: #e9ebef; border-color: #dce0e6; }
+
+#panel-feedback {
+  min-height: calc(1lh + 14px); /* 한 줄과 상하 여백·테두리 */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 9px;
+  border: 1px solid #d3d8df;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#panel-feedback:empty { display: none; }
+
+#board-info-popover {
+  /* 배치창 바로 위에 쌓고 화면을 벗어나는 내용만 내부 스크롤 */
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+#board-info-popover header { position: sticky; top: 0; background: #fff; }
+#board-info-popover .tool-section { margin-top: 8px; }
+.movement-controls { display: flex; gap: 6px; margin-top: 6px; }
+.movement-controls button { flex: 1; min-height: 36px; padding: 4px 0; }
+
+@media (orientation: portrait) and (max-width: 767px) {
+  /* 중앙 패널 양옆에 35px 확대·축소 버튼과 여백 확보 */
+  .placement-dock { width: min(420px, 83vw, calc(100vw - 92px)); }
+  .tools-panel {
+    --palette-columns: repeat(auto-fill, minmax(26px, 1fr));
+    min-height: 25dvh;
+  }
+  .tools-panel[data-mode="palette"], .tools-panel[data-mode="edit"] { height: 40dvh; }
 }
 
-.palette-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
-.palette-color { padding: 0; aspect-ratio: 1; min-width: 0; border: 1px solid #8e969e; border-radius: 2px; }
-.palette-color:hover:not(:disabled) { background: var(--color); outline: 2px solid #273b50; z-index: 1; }
-.palette-color[aria-pressed="true"] { outline: 2px solid #184f9c; outline-offset: 2px; z-index: 2; }
-.color-chip { display: inline-block; width: 13px; height: 13px; border: 1px solid #7c8792; vertical-align: -2px; margin-right: 5px; }
-
-.selection-info { margin: 8px 0; font-size: 14px; }
-.selection-info div { display: flex; justify-content: space-between; padding: 4px 0; }
-.selection-info dt { color: #626a73; }
-.selection-info dd { margin: 0; font-weight: 600; }
-.place-button { width: 100%; padding: 11px 14px; }
-.placement-section > p { margin-top: 8px; }
-#placement-notice, #cooldown-notice { overflow-wrap: anywhere; }
-#placement-notice[data-state="accepted"] { color: #236139; }
-#placement-notice[data-state="unknown"],
-#placement-notice[data-state="rejected"] { color: #a32424; }
-.cooldown { margin-top: 12px; }
-.cooldown p { margin-top: 4px; }
-
-@media (max-width: 1100px) {
-  .workspace { --panel-width: 260px; }
-  .tools-panel { padding: 12px; }
+/* 좁은 세로 화면에서도 여덟 칸의 터치 면적을 확보 */
+@media (orientation: portrait) and (max-width: 359px) {
+  .tools-panel { padding-inline: 6px; }
+  #shortcuts { gap: 3px; }
 }
 
-/* 좁은 창에서도 열린 패널 옆에 보드 조작 공간 확보 */
-@media (max-width: 600px) {
-  .workspace { --panel-width: min(260px, calc(100vw - 88px)); }
-  .tools-panel { padding: 10px; }
+/* 가로 화면에서는 가시 폭의 1/3을 기본으로 잡고 짧은 폭에선 조작 공간 확보 */
+@media (orientation: landscape) and (max-width: 1024px) and (max-height: 540px),
+       (orientation: landscape) and (pointer: coarse) and (max-height: 600px) {
+  .placement-dock { width: min(clamp(248px, 33.333vw, 400px), calc(100vw - 48px)); }
+  .tools-panel {
+    --palette-columns: repeat(auto-fill, minmax(25px, 1fr));
+    gap: 6px;
+    padding: 6px 9px 9px;
+  }
+  .tools-panel[data-mode="palette"], .tools-panel[data-mode="edit"] { height: min(76dvh, calc(100dvh - 46px)); }
+  .panel-actions button { font-size: 13px; }
+  /* 두 창이 함께 열릴 때 정보창 제목과 본문을 읽을 공간 확보 */
+  .placement-dock:has(#board-info-popover:not([hidden])) .tools-panel {
+    max-height: max(60dvh, calc(100dvh - 128px));
+  }
+  #board-info-popover { padding: 4px 8px; }
 }
 
-/* 낮은 데스크톱 창에서도 팔레트·선택·배치·쿨다운 내용을 함께 확인하도록 간격만 축소 */
-@media (max-height: 800px) {
-  .tool-section { margin-top: 10px; }
-  .tool-section + .tool-section { padding-top: 10px; }
-  .palette-grid { margin-top: 6px; }
-  .selection-info { margin: 6px 0; }
-  .selection-info div { padding: 2px 0; }
-  .tool-section > .muted { line-height: 1.4; }
-  .place-button { padding: 9px 14px; }
-  .placement-section > p { margin-top: 6px; }
-  .cooldown { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-  .cooldown h3 { flex-shrink: 0; }
-  .cooldown p { margin-top: 0; }
+@media (orientation: landscape) and (max-width: 640px) and (max-height: 540px) {
+  .tools-panel:not([data-mode="basic"]) { gap: 4px; }
+  #board-info-popover h2 { font-size: 14px; }
+  #board-info-popover header { gap: 4px; }
 }

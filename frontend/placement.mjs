@@ -49,11 +49,13 @@ export class PlacementController {
     this.active = true;
     this.status = "idle";
     this.message = INITIAL_MESSAGE;
+    this.acceptedNeedsReload = false;
   }
 
   getState() {
     const remainingMillis = this.cooldownEndsAt === null ? null : Math.max(0, this.cooldownEndsAt - this.now());
     return Object.freeze({ status: this.status, message: this.message, pending: Boolean(this.request),
+      acceptedNeedsReload: this.status === "accepted" && this.acceptedNeedsReload,
       cooldownKnown: this.cooldownEndsAt !== null, cooldownEndsAt: this.cooldownEndsAt, remainingMillis,
       canPlace: this.active && !this.request && Boolean(this.auth.getSessionId())
         && validSelection(this.metadata, this.selectedPixel, this.selectedColor) && !(remainingMillis > 0) });
@@ -157,8 +159,10 @@ export class PlacementController {
         if (!this.owns(request)) return false;
         if (this.now() >= request.startedAt + PLACEMENT_REQUEST_TIMEOUT_MS) throw new Error("배치 확인 기한 초과");
         this.cooldownEndsAt = this.now() + PLACEMENT_COOLDOWN_MS;
+        this.acceptedNeedsReload = false;
         try { this.onAccepted(change, request.viewGeneration); } catch {
           // 화면 병합 실패는 확인한 서버 수락을 되돌리지 않음. 현재 보드 확인은 별도 GET으로 안내
+          this.acceptedNeedsReload = true;
           this.publish("accepted", "서버가 픽셀 배치를 수락했으나 화면을 갱신하지 못했습니다. 보드를 다시 불러와 현재 상태를 확인해 주세요.");
           return true;
         }

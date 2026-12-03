@@ -69,6 +69,7 @@ test("유효한 선택과 인증에서만 Bearer·JSON·credentials omit으로 �
   assert.deepEqual(f.placement.selectedPixel, { x: 6, y: 7 });
   assert.equal(f.placement.selectedColor, 2);
   assert.equal(f.placement.getState().status, "accepted");
+  assert.equal(f.placement.getState().acceptedNeedsReload, false);
   assert.equal(f.placement.getState().pending, false);
   assert.equal(f.placement.getState().remainingMillis, PLACEMENT_COOLDOWN_MS);
   assert.equal(await f.placement.submit(), false);
@@ -550,5 +551,6 @@ test("확인한 서버 수락은 화면 병합 예외로 미확정으로 되돌�
   assert.equal(f.placement.getState().status, "accepted");
   assert.equal(f.placement.getState().remainingMillis, PLACEMENT_COOLDOWN_MS);
   assert.match(f.placement.getState().message, /다시 불러와/);
+  assert.equal(f.placement.tick().acceptedNeedsReload, true);
   assert.equal(f.calls.length, 1);
 });

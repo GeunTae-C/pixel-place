@@ -41,52 +41,60 @@
       </div>
     </section>
 
-    <button id="panel-toggle" class="panel-toggle" type="button" aria-expanded="false" aria-controls="tools-panel" aria-label="픽셀 배치 패널 열기">
-      <span id="panel-arrow" aria-hidden="true">◀</span><span id="panel-label" aria-hidden="true">배치</span>
-    </button>
-    <aside id="tools-panel" class="tools-panel" aria-labelledby="tools-title" hidden>
-      <h2 id="tools-title">픽셀 배치</h2>
-      <section class="tool-section board-info" aria-labelledby="board-title">
-        <h3 id="board-title">픽셀 보드</h3>
+    <div class="placement-dock">
+      <button id="panel-toggle" class="board-button panel-toggle" type="button" aria-expanded="false" aria-controls="tools-panel" aria-label="픽셀 배치 패널 열기" title="픽셀 배치 패널 열기">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M2.5 3.8 5.2 1.1a1.2 1.2 0 0 1 1.7 0l6 6a1.2 1.2 0 0 1 0 1.7l-5.2 5.1a1.4 1.4 0 0 1-2 0L.8 9a1.4 1.4 0 0 1 0-2l2.4-2.4-.7-.8Zm1.5-.1 5.9 3.6h1.2L6.1 2.2 4.6 3.7H4Zm9.6 6.4s-1.9 2.5-1.9 3.7a1.9 1.9 0 0 0 3.8 0c0-1.2-1.9-3.7-1.9-3.7Z"/>
+        </svg>
+        <span id="panel-timer" hidden></span>
+      </button>
+      <p id="panel-feedback" role="status" hidden></p>
+      <aside id="board-info-popover" aria-labelledby="board-title" hidden>
+        <header>
+          <h2 id="board-title">보드 정보 및 이동</h2>
+          <button id="board-info-close" type="button" aria-label="보드 정보 닫기">×</button>
+        </header>
         <p id="board-description" class="muted">서버 메타데이터를 기다리는 중입니다.</p>
-      </section>
-      <section class="tool-section" aria-labelledby="palette-title">
-        <h3 id="palette-title">팔레트</h3>
-        <div id="palette" class="palette-placeholder" role="group" aria-label="배치 색상">보드 연결 후 표시</div>
-      </section>
-      <section class="tool-section" aria-labelledby="selection-title">
-        <h3 id="selection-title">선택 정보</h3>
-        <dl class="selection-info">
-          <div><dt>좌표</dt><dd id="selected-coordinate">선택 전</dd></div>
-          <div><dt>색상</dt><dd id="selected-color">선택 전</dd></div>
-        </dl>
-        <p class="muted">좌표와 색상을 골라도 아직 배치되지 않습니다. 정밀한 선택은 확대 후 진행하세요.</p>
-      </section>
-      <section class="tool-section placement-section" aria-label="배치 및 쿨다운">
-        <button id="place-button" class="place-button" type="button" disabled aria-describedby="placement-notice cooldown-notice">픽셀 배치</button>
-        <p id="placement-notice" class="muted" role="status" aria-live="polite">로그인 후 좌표와 색상을 선택해 주세요.</p>
-        <div class="cooldown">
-          <h3>쿨다운</h3>
-          <p id="cooldown-notice" class="muted">남은 대기 시간은 배치 요청 시 서버에서 확인합니다.</p>
+        <section class="tool-section movement-section" aria-labelledby="movement-title">
+          <h3 id="movement-title">조작 안내</h3>
+          <p id="movement-notice" class="muted">드래그·방향키로 이동 · 휠로 확대 · 클릭으로 선택</p>
+          <div class="movement-controls" role="group" aria-label="보드 이동" aria-describedby="movement-notice">
+            <button type="button" data-move="left" disabled aria-label="왼쪽으로 이동">←</button>
+            <button type="button" data-move="up" disabled aria-label="위로 이동">↑</button>
+            <button type="button" data-move="down" disabled aria-label="아래로 이동">↓</button>
+            <button type="button" data-move="right" disabled aria-label="오른쪽으로 이동">→</button>
+          </div>
+        </section>
+        <section class="tool-section board-status" aria-labelledby="status-title">
+          <h3 id="status-title">연결 상태</h3>
+          <p><span id="connection-state">조회 준비</span> · <span id="realtime-state">실시간 연결 준비</span></p>
+          <p id="connection-notice" class="muted" role="status">보드 정보를 불러오는 중입니다.</p>
+          <p id="auth-notice" class="muted" role="status">로그인 전</p>
+          <p id="placement-notice" class="muted">로그인 후 좌표와 색상을 선택해 주세요.</p>
+        </section>
+      </aside>
+      <aside id="tools-panel" class="tools-panel" data-mode="basic" aria-labelledby="tools-title" hidden>
+        <header class="panel-heading">
+          <h2 id="tools-title">픽셀 배치</h2>
+          <button id="board-info-toggle" type="button" aria-controls="board-info-popover" aria-expanded="false" aria-label="보드 정보 및 이동" title="보드 정보 및 이동">ⓘ</button>
+          <span id="edit-hint" hidden></span>
+          <button id="edit-shortcuts" type="button" disabled>편집</button>
+          <button id="panel-close" type="button" aria-label="배치 패널 닫기" title="닫기">×</button>
+        </header>
+        <div class="selection-row">
+          <span id="selected-color" class="color-chip" role="img" aria-label="색상 선택 전" title="색상 선택 전" data-empty="true"></span>
+          <span>좌표 <strong id="selected-coordinate">선택 전</strong></span>
         </div>
-      </section>
-      <section class="tool-section movement-section" aria-labelledby="movement-title">
-        <h3 id="movement-title">조작 안내</h3>
-        <p id="movement-notice" class="muted">드래그·방향키로 이동 · 휠로 확대 · 클릭으로 선택</p>
-        <div class="movement-controls" role="group" aria-label="보드 이동" aria-describedby="movement-notice">
-          <button type="button" data-move="left" disabled aria-label="왼쪽으로 이동">←</button>
-          <button type="button" data-move="up" disabled aria-label="위로 이동">↑</button>
-          <button type="button" data-move="down" disabled aria-label="아래로 이동">↓</button>
-          <button type="button" data-move="right" disabled aria-label="오른쪽으로 이동">→</button>
-        </div>
-      </section>
-      <section class="tool-section board-status" aria-labelledby="status-title">
-        <h3 id="status-title">연결 상태</h3>
-        <p><span id="connection-state">조회 준비</span> · <span id="realtime-state">실시간 연결 준비</span></p>
-        <p id="connection-notice" class="muted" role="status">보드 정보를 불러오는 중입니다.</p>
-        <p id="auth-notice" class="muted" role="status">로그인 전</p>
-      </section>
-    </aside>
+        <div id="shortcuts" role="group" aria-label="색상 바로가기">보드 연결 후 색상을 선택하세요.</div>
+        <div id="palette" class="palette-grid" role="group" aria-label="전체 색상" hidden></div>
+        <footer class="panel-actions">
+          <button id="toggle-palette" type="button" aria-expanded="false" aria-controls="palette" disabled>전체 색상</button>
+          <button id="place-button" class="place-button" type="button" disabled aria-describedby="placement-notice">픽셀 배치</button>
+          <button id="cancel-edit" type="button" hidden>취소</button>
+          <button id="save-shortcuts" type="button" disabled hidden>저장</button>
+        </footer>
+      </aside>
+    </div>
   </main>
 </body>
 </html>
