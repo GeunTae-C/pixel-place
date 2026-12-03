@@ -103,7 +103,7 @@ test("일반 보드 방문은 교환하지 않고 기존 절대 만료로 복원
   const originalExpiry = START + 300000;
   const fixture = setup(t, { values: { [AUTH_STORAGE_KEYS.session]: storedSession(originalExpiry) } });
   fixture.clock.jump(120000);
-  await fixture.auth.initialize("http://localhost:3000/?x=12#board");
+  assert.ok(!(await fixture.auth.initialize("http://localhost:3000/?x=12#board")));
   assert.equal(fixture.network.calls.length, 0);
   assert.equal(fixture.auth.getState().status, "authenticated");
   assert.equal(fixture.auth.getState().expiresAt, originalExpiry);
@@ -153,9 +153,61 @@ test("진행 표식 저장·기존 인증 삭제·navigation 실패는 이동 �
   }
 });
 
+test("로그인 시작 뒤 같은 문서에 머물면 기한 안에 재시도를 허용하고 늦게 도착한 정상 복귀는 한 번 교환", async (t) => {
+  const f = setup(t);
+  await f.auth.initialize("http://localhost:3000/");
+  f.auth.beginLogin();
+  f.clock.advance(AUTH_REQUEST_TIMEOUT_MS - 1);
+  f.auth.reconcile();
+  assert.equal(f.auth.beginLogin(), false);
+  f.clock.advance(1);
+  assert.equal(f.auth.getState().status, "error");
+  assert.match(f.auth.getState().message, /다시/);
+  assert.equal(f.storage.getItem(AUTH_STORAGE_KEYS.pending), "pending");
+  assert.equal(f.network.calls.length, 0);
+  const late = setup(t, { values: Object.fromEntries(f.storage.values) });
+  const exchange = late.auth.initialize("http://localhost:3000/", "navigate");
+  assert.equal(late.network.calls.length, 1);
+  late.network.calls[0].resolve(response());
+  await exchange;
+  assert.equal(late.auth.getState().status, "authenticated");
+  assert.equal(f.auth.beginLogin(), true);
+  assert.equal(f.navigations.length, 2);
+});
+
+test("로그인 시작 문서가 보존 복원되면 대기 기한·표식을 정리하고 현재 저장 세션은 복원", async (t) => {
+  for (const authenticated of [false, true]) {
+    const f = setup(t);
+    await f.auth.initialize("http://localhost:3000/");
+    f.auth.beginLogin();
+    const timer = [...f.clock.timers.values()][0];
+    assert.ok(timer);
+    f.auth.suspend();
+    assert.equal(f.clock.timers.size, 0);
+    assert.equal(f.storage.getItem(AUTH_STORAGE_KEYS.pending), "pending");
+    if (authenticated) f.storage.setItem(AUTH_STORAGE_KEYS.session, storedSession());
+    f.auth.resume();
+    timer.callback();
+    assert.equal(f.auth.getState().status, authenticated ? "authenticated" : "signedOut");
+    assert.equal(f.storage.getItem(AUTH_STORAGE_KEYS.pending), null);
+    assert.equal(f.network.calls.length, 0);
+  }
+});
+
+test("취소 후 뒤로 또는 새로고침으로 다시 로드된 보드는 남은 표식을 소비하되 handoff 교환 생략", async (t) => {
+  for (const navigation of ["back_forward", "reload"]) {
+    const f = pendingSetup(t);
+    const initialized = f.auth.initialize("http://localhost:3000/", navigation);
+    assert.equal(f.network.calls.length, 0);
+    assert.ok(!(await initialized));
+    assertSignedOut(f, "signedOut");
+    assert.equal(f.auth.beginLogin(), true);
+  }
+});
+
 test("카카오 실패는 교환 없이 인증 정리하고 처리한 error만 URL에서 제거", async (t) => {
   const fixture = pendingSetup(t, { values: { [AUTH_STORAGE_KEYS.session]: storedSession() } });
-  await fixture.auth.initialize("http://localhost:3000/?x=12&error=oauth_login_failed&zoom=8#board");
+  assert.ok(!(await fixture.auth.initialize("http://localhost:3000/?x=12&error=oauth_login_failed&zoom=8#board")));
   assertSignedOut(fixture);
   assert.equal(fixture.network.calls.length, 0);
   assert.equal(fixture.replacements.length, 1);
@@ -205,7 +257,7 @@ test("복귀 표식을 먼저 소비하고 반복 초기화도 교환 한 번만
   assert.equal(new Headers(call.options.headers).has("Authorization"), false);
   fixture.clock.jump(700);
   call.resolve(response());
-  await initial;
+  assert.equal(await initial, true);
   assert.equal(fixture.auth.getState().status, "authenticated");
   assert.deepEqual(JSON.parse(fixture.storage.getItem(AUTH_STORAGE_KEYS.session)), {
     accessToken: SYNTHETIC_ACCESS, expiresAt: START + 899000,
@@ -259,7 +311,7 @@ test("401·읽을 수 있는 403·5xx 안내를 구분하고 HTTP 실패 뒤 자
       const fixture = pendingSetup(t);
       const initial = fixture.auth.initialize("http://localhost:3000/");
       fixture.network.calls[0].resolve({ ok: false, status, json: () => assert.fail("실패 응답 본문은 읽지 않음") });
-      await initial;
+      assert.ok(!(await initial));
       assertSignedOut(fixture);
       assert.match(fixture.auth.getState().message, message);
       fixture.auth.reconcile();
@@ -292,7 +344,7 @@ test("fetch와 JSON 본문 모두 유한 기한 적용, timeout 뒤 늦은 성�
         await settle();
       }
       fixture.clock.advance(AUTH_REQUEST_TIMEOUT_MS);
-      await initial;
+      assert.ok(!(await initial));
       assertSignedOut(fixture);
       assert.match(fixture.auth.getState().message, /시간이 초과/);
       assert.equal(fixture.network.calls[0].options.signal.aborted, true);
@@ -331,7 +383,7 @@ test("Access 저장 실패는 메모리 성공을 만들지 않으며 다음 로
   const initial = fixture.auth.initialize("http://localhost:3000/");
   fixture.storage.failWrite = true;
   fixture.network.calls[0].resolve(response());
-  await initial;
+  assert.ok(!(await initial));
   assertSignedOut(fixture);
   assert.match(fixture.auth.getState().message, /저장하지 못/);
   fixture.storage.failWrite = false;
@@ -440,7 +492,7 @@ test("logout·새 시도·pagehide 뒤 늦은 응답은 현재 인증을 덮지 
       if (action === "logout") fixture.auth.logout();
       if (action === "new-login") fixture.auth.beginLogin();
       if (action === "pagehide") fixture.auth.suspend();
-      await initial;
+      assert.ok(!(await initial));
       assert.equal(old.options.signal.aborted, true);
       old.resolve(response());
       await settle();

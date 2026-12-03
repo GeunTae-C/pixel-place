@@ -4,37 +4,76 @@ import { AuthSession } from "./auth-session.mjs";
 import { PlacementController } from "./placement.mjs";
 import { RealtimeConnection } from "./realtime.mjs";
 import { parsePixelEvent } from "./exact-json.mjs";
-import { drawBoardOverlays, GRID_MIN_SCALE } from "./board-overlays.mjs";
+import { drawBoardOverlays } from "./board-overlays.mjs";
+import { saveLoginBoardView, takeLoginBoardView, validLoginBoardView } from "./login-board-view.mjs";
 
 // 공개 조회·보드 조작·인증·배치 UI 연결. 수락 변경은 loader의 공통 병합 경계로 전달
 const API_BASE = "http://localhost:8080";
 const authButton = document.querySelector("#auth-button");
-const authState = document.querySelector("#auth-state");
 const authNotice = document.querySelector("#auth-notice");
+const authWarning = document.querySelector("#auth-warning");
+const account = document.querySelector(".account");
+const accountMenu = document.querySelector("#account-menu");
+const logoutButton = document.querySelector("#logout");
 let authStatus = "signedOut";
 let placement = null;
 const auth = new AuthSession({
   apiBase: API_BASE,
-  navigate: (url) => window.location.assign(url),
+  navigate: (url) => {
+    // 직접 로그인을 시작한 탭은 opener를 분리. 다른 창이 복사받은 sessionStorage와 구분
+    if (window.opener) window.opener = null;
+    saveLoginBoardView(view, panelOpen, selected);
+    try { window.location.assign(url); }
+    catch (error) { takeLoginBoardView(); throw error; }
+  },
   replaceUrl: (url) => window.history.replaceState(window.history.state, "", url),
   onChange: ({ status, message }) => {
     authStatus = status;
-    authState.textContent = status === "authenticated" ? "로그인됨" : status === "checking" ? "로그인 확인 중" : "로그인 전";
-    authButton.textContent = status === "authenticated" ? "로그아웃" : "카카오 로그인";
+    const signedIn = status === "authenticated";
+    setAccountMenu(false);
+    if (!signedIn) {
+      authButton.removeAttribute("aria-expanded");
+      authButton.removeAttribute("aria-controls");
+    } else {
+      authButton.setAttribute("aria-controls", accountMenu.id);
+    }
+    authButton.title = signedIn ? "프로필" : status === "checking" ? message : "카카오 로그인";
+    authButton.setAttribute("aria-label", authButton.title);
     authButton.disabled = status === "checking";
     authNotice.textContent = message;
-    authNotice.closest(".login-area").dataset.state = status;
+    showWarning(authWarning, status === "error" || status === "expired" ? message : "");
     placement?.reconcileAuth();
   },
 });
+function setAccountMenu(open) {
+  const restoreFocus = !open && accountMenu.contains(document.activeElement);
+  accountMenu.hidden = !open;
+  if (authStatus === "authenticated") authButton.setAttribute("aria-expanded", String(open));
+  if (restoreFocus) authButton.focus({ preventScroll: true });
+}
+
 authButton.addEventListener("click", () => {
-  if (authStatus === "authenticated") auth.logout();
+  if (authStatus === "authenticated") setAccountMenu(accountMenu.hidden);
   else auth.beginLogin();
+});
+logoutButton.addEventListener("click", () => auth.logout());
+account.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !accountMenu.hidden) {
+    event.preventDefault();
+    setAccountMenu(false);
+  }
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!accountMenu.hidden && !account.contains(event.target)) setAccountMenu(false);
+});
+account.addEventListener("focusout", (event) => {
+  if (!accountMenu.hidden && !account.contains(event.relatedTarget)) setAccountMenu(false);
 });
 const board = document.querySelector("#board");
 const viewportElement = board.parentElement;
 const context = board.getContext("2d");
 const notice = document.querySelector("#connection-notice");
+const connectionWarning = document.querySelector("#connection-warning");
 const connectionState = document.querySelector("#connection-state");
 const realtimeState = document.querySelector("#realtime-state");
 const reloadButton = document.querySelector("#reload");
@@ -43,12 +82,8 @@ const zoomOut = document.querySelector("#zoom-out");
 const workspace = document.querySelector(".workspace");
 const toolsPanel = document.querySelector("#tools-panel");
 const panelToggle = document.querySelector("#panel-toggle");
-const gridToggle = document.querySelector("#grid-toggle");
-const gridNotice = document.querySelector("#grid-notice");
 const PANEL_STORAGE_KEY = "pixel-place.panel-open";
-const GRID_STORAGE_KEY = "pixel-place.grid-enabled";
 let panelOpen = readPreference(PANEL_STORAGE_KEY, false);
-let gridEnabled = readPreference(GRID_STORAGE_KEY, true);
 const paletteElement = document.querySelector("#palette");
 const gesture = new PointerGesture();
 const images = new WeakMap();
@@ -56,6 +91,7 @@ let metadata = null;
 let view = null;
 let loader = null;
 let selected = null;
+let loginViewReturn = null;
 let selectedColor = null;
 let metadataRequest = null;
 let frame = 0;
@@ -88,32 +124,13 @@ function updatePanel() {
   if (restoreFocus) panelToggle.focus({ preventScroll: true });
 }
 
-function updateGridControl() {
-  gridToggle.setAttribute("aria-pressed", String(gridEnabled));
-  gridToggle.textContent = `격자 ${gridEnabled ? "ON" : "OFF"}`;
-  gridNotice.hidden = !gridEnabled || !view || view.scale >= GRID_MIN_SCALE;
-  gridToggle.title = gridEnabled ? `격자 켜짐 · ${GRID_MIN_SCALE}배 이상 확대 시 표시` : "격자 꺼짐";
-}
-
 panelToggle.addEventListener("click", () => {
   cancelGesture();
   panelOpen = !panelOpen;
   updatePanel();
   savePreference(PANEL_STORAGE_KEY, panelOpen);
-  resizeBoard();
 });
-gridToggle.addEventListener("click", () => {
-  gridEnabled = !gridEnabled;
-  updateGridControl();
-  savePreference(GRID_STORAGE_KEY, gridEnabled);
-  requestDraw();
-});
-// Canvas와 형제인 조작부는 포인터·휠 입력을 보드 조작으로 전달하지 않음
-for (const element of [panelToggle, document.querySelector(".board-controls")]) {
-  for (const type of ["pointerdown", "click", "wheel"]) element.addEventListener(type, (event) => event.stopPropagation());
-}
 updatePanel();
-updateGridControl();
 
 const placeButton = document.querySelector("#place-button");
 const placementNotice = document.querySelector("#placement-notice");
@@ -146,9 +163,16 @@ placeButton.addEventListener("click", () => placement.submit());
 let placementTimer = setInterval(() => placement.tick(), 500);
 updatePlacementContext();
 
+function showWarning(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+  element.hidden = !text;
+}
+
 function message(text, state, queryState = state) {
+  const protocolError = realtime?.getState().protocolError;
+  if (protocolError) text = `수신 메시지 확인 실패 · ${text}`;
   notice.textContent = text;
-  notice.parentElement.dataset.state = state;
+  showWarning(connectionWarning, state === "error" || protocolError ? text : "");
   // 최신성 경고와 GET 결과는 별개. WS 단절 중 성공한 공개 조회를 실패로 표시하지 않음
   connectionState.textContent = queryState === "error" ? "조회 실패" : queryState === "preparing" ? "조회 준비"
     : queryState === "loading" ? "조회 중" : "조회 성공";
@@ -180,7 +204,8 @@ function draw() {
     context.fillStyle = "#596570";
     context.font = "14px system-ui";
     context.textAlign = "center";
-    context.fillText("보드 조회를 기다리는 중", width / 2, height / 2);
+    const label = metadataRequest ? "보드 조회를 기다리는 중" : "보드 조회 실패 · 다시 불러오세요";
+    context.fillText(label, width / 2, height / 2);
     return;
   }
   const raster = context.getTransform();
@@ -214,7 +239,7 @@ function draw() {
       context.fillRect(position.x, position.y, size, size);
     }
   }
-  drawBoardOverlays(context, view, selected, gridEnabled);
+  drawBoardOverlays(context, view, selected);
 }
 
 function updateLoadState() {
@@ -239,15 +264,12 @@ function updateLoadState() {
   } else {
     message(`현재 영역 ${ready}개 조회 완료. 좌표와 색상을 선택하세요.`, "ready");
   }
-  if (state?.protocolError) notice.textContent = `수신 메시지 확인 실패 · ${notice.textContent}`;
   board.setAttribute("aria-busy", String(!queriesAllowed || total === 0 || loading > 0));
   requestDraw();
 }
 
 function refreshView() {
-  updateGridControl();
   if (!view) { requestDraw(); return; }
-  document.querySelector("#zoom-level").textContent = `${view.scale}배`;
   zoomOut.disabled = view.scale === ZOOM_LEVELS[0];
   zoomIn.disabled = view.scale === ZOOM_LEVELS.at(-1);
   if (pageActive && queriesAllowed) loader.setVisible(view.visibleTiles());
@@ -319,15 +341,33 @@ async function loadMetadata() {
   reloadButton.disabled = true;
   message("보드 정보를 불러오는 중입니다.", "loading");
   board.setAttribute("aria-busy", "true");
+  requestDraw();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(`${API_BASE}/api/board`, { signal: controller.signal, credentials: "omit", cache: "no-store" });
     if (!response.ok) throw new Error(`보드 조회 실패 (HTTP ${response.status})`);
     const result = validateMetadata(await response.json());
+    clearTimeout(timer);
+    // 메타데이터 GET 기한과 handoff 교환 기한은 독립. 복귀 후보가 있을 때만 첫 화면 구성을 보류
+    const loginView = loginViewReturn ? await loginViewReturn : null;
     if (!pageActive || metadataRequest !== controller || controller.signal.aborted) return;
+    loginViewReturn = null;
     metadata = result;
+    const saved = loginView?.sessionId && loginView.sessionId === auth.getSessionId() ? loginView.saved : null;
+    const restore = validLoginBoardView(saved, metadata.boardSize);
+    if (restore) {
+      panelOpen = saved.panelOpen;
+      updatePanel();
+    }
     const { width, height } = viewportElement.getBoundingClientRect();
     view = new Viewport(metadata, width, height);
+    if (restore) {
+      view.scale = saved.scale;
+      view.centerX = saved.centerX;
+      view.centerY = saved.centerY;
+      view.clamp();
+      if (saved.selected) selectPixel(saved.selected);
+    }
     loader = new TileLoader({ metadata, apiBase: API_BASE, onChange: updateLoadState });
     buildPalette();
     updatePlacementContext();
@@ -362,6 +402,11 @@ function cancelGesture() {
   if (id !== undefined && board.hasPointerCapture(id)) board.releasePointerCapture(id);
 }
 
+function selectPixel(coordinate) {
+  selected = coordinate;
+  document.querySelector("#selected-coordinate").textContent = `(${selected.x}, ${selected.y})`;
+}
+
 board.addEventListener("pointerdown", (event) => {
   if (!view || event.button !== 0 || !event.isPrimary) return;
   cancelGesture();
@@ -387,8 +432,7 @@ board.addEventListener("pointerup", (event) => {
   if (result.click) {
     const coordinate = view.screenToBoard(result.x, result.y);
     if (coordinate) {
-      selected = coordinate;
-      document.querySelector("#selected-coordinate").textContent = `(${selected.x}, ${selected.y})`;
+      selectPixel(coordinate);
       updatePlacementContext();
     }
   } else {
@@ -469,6 +513,7 @@ window.addEventListener("pagehide", (event) => {
 });
 window.addEventListener("pageshow", (event) => {
   if (event.persisted && !pageActive) {
+    takeLoginBoardView();
     pageActive = true;
     fallbackStarted = false;
     auth.resume();
@@ -490,6 +535,12 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") reconcilePage();
 });
 // 인증 실패와 무관하게 공개 보드 초기화 진행. 두 상태 안내의 수명도 분리
-auth.initialize(window.location.href);
+const savedLoginView = takeLoginBoardView();
+const loginReturn = auth.initialize(window.location.href);
+// 새 창이 다른 주소를 거쳤더라도 opener에서 복사한 화면은 복원하지 않음
+if (savedLoginView && auth.getState().status === "checking" && !window.opener) {
+  loginViewReturn = loginReturn.then((exchanged) =>
+    exchanged === true ? { saved: savedLoginView, sessionId: auth.getSessionId() } : null);
+}
 resizeBoard();
 loadMetadata();

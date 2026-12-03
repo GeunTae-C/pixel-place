@@ -145,7 +145,7 @@ test("표시 영역보다 작은 보드 축은 가운데 배치하며 여백 클
   }
 });
 
-test("배율은 0.5→1→2→4→8→16→32 단계와 상하한을 유지", () => {
+test("0.5배부터 256배까지 각 두 배 단계로 확대·축소하고 양 끝에서 멈춤", () => {
   const view = new Viewport(metadata, 800, 600);
   const descending = [];
   for (let i = 0; i < 5; i++) {
@@ -154,11 +154,34 @@ test("배율은 0.5→1→2→4→8→16→32 단계와 상하한을 유지", ()
   }
   assert.deepEqual(descending, [4, 2, 1, 0.5, 0.5]);
   const ascending = [];
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 10; i++) {
     view.zoom(1);
     ascending.push(view.scale);
   }
-  assert.deepEqual(ascending, [1, 2, 4, 8, 16, 32, 32]);
+  assert.deepEqual(ascending, [1, 2, 4, 8, 16, 32, 64, 128, 256, 256]);
+  for (const scale of [128, 64, 32]) {
+    view.zoom(-1);
+    assert.equal(view.scale, scale);
+  }
+});
+
+test("고배율에서 타일 교차점과 보드 모서리를 CSS 위치에 맞춰 조회·선택", () => {
+  const view = new Viewport(metadata, 800, 600);
+  for (const scale of [64, 128, 256]) {
+    view.scale = scale;
+    view.centerX = 256;
+    view.centerY = 256;
+    assert.deepEqual(view.visibleTiles().map(tile => tile.key), ["0,0", "1,0", "0,1", "1,1"]);
+    assert.deepEqual(view.screenToBoard(399.75, 299.75), { x: 255, y: 255 });
+    assert.deepEqual(view.screenToBoard(400, 300), { x: 256, y: 256 });
+    assert.deepEqual(view.boardToScreen(257, 257), { x: 400 + scale, y: 300 + scale });
+
+    view.pan(-metadata.boardSize * scale, metadata.boardSize * scale);
+    assert.deepEqual(view.visibleTiles().map(tile => tile.key), ["0,31"]);
+    assert.deepEqual(view.screenToBoard(0, 599.75), { x: 0, y: 8191 });
+    assert.equal(view.screenToBoard(-0.25, 599.75), null);
+    assert.equal(view.screenToBoard(0, 600), null);
+  }
 });
 
 test("동일 CSS 크기에서 0.5배는 1배의 가로·세로 각각 2배 범위", () => {
@@ -211,7 +234,7 @@ test("경계에서 배율 변경과 resize는 보드 경계 제한을 우선", (
   assert.deepEqual(view.screenToBoard(0, 0), { x: 0, y: 0 });
 });
 
-test("패널 폭 왕복은 8·16·32배와 중심·선택을 유지하며 같은 배율의 가시 범위만 변경", () => {
+test("창 너비 변경과 복원은 8·16·32배와 중심·선택을 유지하며 가시 범위만 변경", () => {
   for (const scale of [8, 16, 32]) {
     const view = new Viewport(metadata, 800, 600);
     view.scale = scale;

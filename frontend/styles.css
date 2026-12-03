@@ -1,4 +1,4 @@
-/* 데스크톱 보드·상단 안내·도구 패널 배치. 미조회 영역과 정상 흰색 타일 구분 */
+/* 데스크톱 보드와 플로팅 조작부, 오른쪽 배치 패널 */
 :root {
   color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
@@ -20,43 +20,11 @@ body {
   overflow: hidden;
 }
 
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: 20px; letter-spacing: -0.5px; }
+h2, h3, p { margin: 0; }
 h2 { font-size: 18px; }
 h3 { font-size: 14px; font-weight: 650; }
 p { font-size: 14px; }
 .muted { color: #626a73; font-size: 13px; }
-
-.topbar, .brand, .connection, .login-area {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.topbar { flex: 0 0 auto; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; padding: 10px 16px; border-bottom: 1px solid #cbd1d7; max-height: 40%; overflow-y: auto; }
-.brand { gap: 8px; flex-shrink: 0; padding-top: 5px; }
-.connection { flex-direction: column; align-items: flex-start; gap: 2px; padding-top: 3px; }
-.login-area { flex: 0 1 290px; min-width: 230px; flex-direction: column; align-items: stretch; gap: 4px; }
-.login-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.login-controls button { flex-shrink: 0; }
-#auth-notice { overflow-wrap: anywhere; }
-#auth-notice:empty { display: none; }
-.login-area[data-state="error"] #auth-notice,
-.login-area[data-state="expired"] #auth-notice { color: #a32424; }
-.top-notice { flex: 1 1 230px; min-width: 180px; display: flex; gap: 10px; align-items: center; }
-.top-notice p { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-.top-notice button { flex-shrink: 0; padding: 8px 10px; font-size: 13px; }
-.top-notice[data-state="error"] p { color: #a32424; }
-
-.stage-label {
-  font-size: 12px;
-  padding: 3px 8px;
-  border: 1px solid #cbd1d7;
-  border-radius: 4px;
-  color: #626a73;
-}
-
-.connection-state { font-size: 13px; font-weight: 600; }
 
 button {
   font: inherit;
@@ -82,6 +50,7 @@ button:disabled {
 
 .workspace {
   --panel-width: 280px;
+  --open-panel-width: 0px;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -89,7 +58,7 @@ button:disabled {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
-.workspace[data-panel-open="true"] { grid-template-columns: minmax(0, 1fr) var(--panel-width); }
+.workspace[data-panel-open="true"] { --open-panel-width: var(--panel-width); }
 
 .board-panel, .tools-panel {
   background: #fafbfc;
@@ -105,6 +74,7 @@ button:disabled {
 
 .canvas-viewport {
   position: relative;
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   background: #dce1e7;
@@ -122,15 +92,48 @@ button:disabled {
   outline: none;
 }
 
-#board:focus { outline: 3px solid #416da6; outline-offset: -3px; }
+#board:focus-visible { outline: 3px solid #416da6; outline-offset: -3px; }
 #board.dragging { cursor: grabbing; }
-.board-controls { position: absolute; right: 12px; bottom: 12px; max-width: calc(100% - 16px); padding: 5px; border: 1px solid #d9dee3; border-radius: 7px; background: #fafbfcef; box-shadow: 0 1px 5px #24282d18; }
-.zoom-controls { display: flex; align-items: center; gap: 6px; }
-.zoom-controls button { min-width: 36px; min-height: 36px; padding: 4px 6px; }
-#grid-toggle { font-size: 13px; white-space: nowrap; }
-#grid-toggle[aria-pressed="true"] { color: #174e96; border-color: #7496c0; background: #e7edf4; }
-#grid-notice { text-align: center; font-size: 11px; margin-top: 3px; }
-#zoom-level { min-width: 40px; text-align: center; font-size: 13px; }
+.board-actions, .zoom-controls { position: absolute; display: grid; gap: 10px; pointer-events: none; }
+.board-actions { top: 8px; right: calc(var(--open-panel-width) + 8px); grid-template-columns: 30px 30px; align-items: start; }
+.zoom-controls { left: 8px; bottom: 8px; }
+.board-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  line-height: 1;
+  color: #161616;
+  border: 1px solid #d6d6d6;
+  border-radius: 5px;
+  box-shadow: 0 1px 4px #0003;
+  pointer-events: auto;
+}
+.board-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.zoom-controls .board-button { width: 26px; height: 26px; font-size: 12px; font-weight: 700; }
+.account { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+#auth-button:not([aria-expanded]) { background: #fee500; border-color: #e7d100; }
+#auth-button:not([aria-expanded]):hover:not(:disabled) { background: #f3db00; }
+#auth-button:not([aria-expanded]) .profile-icon, #auth-button[aria-expanded] .login-icon { display: none; }
+#auth-button[aria-expanded]::after {
+  content: "";
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid white;
+  border-radius: 50%;
+  background: #21af40;
+}
+#account-menu { padding: 3px; background: white; border: 1px solid #d6d6d6; border-radius: 5px; box-shadow: 0 2px 6px #0002; pointer-events: auto; }
+#logout { white-space: nowrap; border: 0; padding: 5px 10px; font-size: 13px; }
+.board-warnings { grid-column: 1 / -1; justify-self: end; width: max-content; max-width: min(300px, calc(100cqw - var(--open-panel-width) - 16px)); }
+.board-warnings p { padding: 6px 9px; border: 1px solid #e4c4bc; border-radius: 5px; background: #fffaf8; color: #842d1e; font-size: 13px; overflow-wrap: anywhere; }
+.board-warnings p:not([hidden]) + p:not([hidden]) { margin-top: 4px; }
+.board-status p { margin-top: 3px; overflow-wrap: anywhere; }
 
 .panel-toggle { position: absolute; z-index: 3; right: 0; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; width: 36px; min-height: 64px; padding: 8px 4px; border-radius: 7px 0 0 7px; background: #fafbfc; box-shadow: -2px 1px 5px #24282d18; }
 .workspace[data-panel-open="true"] .panel-toggle { right: var(--panel-width); min-height: 48px; }
@@ -138,7 +141,19 @@ button:disabled {
 .movement-controls { display: flex; gap: 6px; margin-top: 8px; }
 .movement-controls button { flex: 1; min-height: 36px; padding: 4px 0; }
 
-.tools-panel { min-height: 0; min-width: 0; padding: 16px; border-left: 1px solid #cbd1d7; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
+.tools-panel {
+  position: absolute;
+  z-index: 2;
+  inset-block: 0;
+  right: 0;
+  width: var(--panel-width);
+  padding: 16px;
+  border-left: 1px solid #cbd1d7;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+}
 .tool-section { margin-top: 12px; }
 .tool-section + .tool-section { padding-top: 12px; border-top: 1px solid #d9dee3; }
 .board-info p { margin-top: 3px; }
@@ -178,31 +193,13 @@ button:disabled {
 
 @media (max-width: 1100px) {
   .workspace { --panel-width: 260px; }
-  .topbar { gap: 8px 12px; padding: 8px 12px; }
-  .login-area { flex-basis: 230px; }
   .tools-panel { padding: 12px; }
 }
 
-/* 좁은 창에서도 보드 폭을 남기고 조작부를 두 열로 모아 낮은 화면의 탭과 겹침 방지 */
+/* 좁은 창에서도 열린 패널 옆에 보드 조작 공간 확보 */
 @media (max-width: 600px) {
-  .workspace { --panel-width: min(260px, calc(100% - 88px)); }
-  .topbar { gap: 6px 10px; padding: 8px; }
-  .brand { flex: 1; }
-  .top-notice { order: 3; flex-basis: 100%; }
-  .connection { font-size: 12px; }
-  .login-area { flex: 1 1 100%; min-width: 0; }
+  .workspace { --panel-width: min(260px, calc(100vw - 88px)); }
   .tools-panel { padding: 10px; }
-  .workspace[data-panel-open="true"] .zoom-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; }
-  .workspace[data-panel-open="true"] .zoom-controls button { min-width: 28px; min-height: 32px; padding: 3px; }
-  .workspace[data-panel-open="true"] #zoom-level { grid-column: 1 / -1; grid-row: 2; }
-  .workspace[data-panel-open="true"] #grid-toggle { grid-column: 1 / -1; grid-row: 3; }
-  .workspace[data-panel-open="true"] .board-controls { right: 8px; bottom: 8px; }
-  .workspace[data-panel-open="true"] #grid-notice { max-width: 62px; }
-  .workspace[data-panel-open="true"] .panel-toggle { top: 12px; transform: none; }
-}
-
-@media (max-width: 600px) and (max-height: 420px) {
-  .panel-toggle { top: 8px; transform: none; }
 }
 
 /* 낮은 데스크톱 창에서도 팔레트·선택·배치·쿨다운 내용을 함께 확인하도록 간격만 축소 */

@@ -1,5 +1,5 @@
 // Canvas 내부 해상도와 분리한 CSS 좌표·원본 타일 해석. 서버 값 검증 뒤에만 화면 모델 생성
-export const ZOOM_LEVELS = Object.freeze([0.5, 1, 2, 4, 8, 16, 32]);
+export const ZOOM_LEVELS = Object.freeze([0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256]);
 export const MOVEMENT_STEP = 64;
 export const DRAG_THRESHOLD = 4;
 

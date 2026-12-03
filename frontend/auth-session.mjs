@@ -50,7 +50,8 @@ export class AuthSession {
     this.expiryTimer = null;
     this.generation = 0;
     this.active = true;
-    this.redirecting = false;
+    this.startedLoginHere = false;
+    this.redirectTimer = null;
     this.needsCleanup = false;
     this.initialization = null;
     this.state = Object.freeze({ status: "signedOut", message: "로그인 전", expiresAt: null });
@@ -101,6 +102,10 @@ export class AuthSession {
   invalidate() {
     this.generation += 1;
     this.stopExpiryTimer();
+    if (this.redirectTimer !== null) {
+      this.clearTimer(this.redirectTimer);
+      this.redirectTimer = null;
+    }
     const request = this.request;
     this.request = null;
     if (request) {
@@ -129,20 +134,20 @@ export class AuthSession {
     this.invalidate();
     this.session = null;
     this.sessionId = null;
-    this.redirecting = false;
+    this.startedLoginHere = false;
     const cleared = this.clearStorage();
     const failureMessage = status === "signedOut" ? STORAGE_WARNING : `${message} ${STORAGE_WARNING}`;
     this.publish(cleared ? status : "error", cleared ? message : failureMessage);
     return cleared;
   }
 
-  // 문서당 한 번만 진행 표식을 소비. 일반 방문·focus·pageshow는 handoff 교환 시작점이 아님
-  initialize(url) {
-    if (!this.initialization) this.initialization = this.initializeReturn(url);
+  // 문서당 한 번만 진행 표식을 소비. 이번 복귀에서 handoff 교환·저장까지 성공한 경우에만 true
+  initialize(url, navigationType = globalThis.performance?.getEntriesByType("navigation")[0]?.type) {
+    if (!this.initialization) this.initialization = this.initializeReturn(url, navigationType);
     return this.initialization;
   }
 
-  async initializeReturn(url) {
+  async initializeReturn(url, navigationType) {
     const currentUrl = new URL(url);
     if (currentUrl.searchParams.has("error")) {
       currentUrl.searchParams.delete("error");
@@ -165,8 +170,11 @@ export class AuthSession {
       this.clearAuthentication("로그인 진행 정보를 읽거나 정리하지 못했습니다. 브라우저 저장소 설정을 확인해 주세요.");
       return;
     }
-    if (pending === "pending") {
-      await this.exchange();
+    // 원래 보드의 뒤로 가기·재로드에 남은 표식으로는 새 handoff 교환을 시작하지 않음
+    if (pending === "pending" && (navigationType === "back_forward" || navigationType === "reload")) {
+      this.reconcile();
+    } else if (pending === "pending") {
+      return this.exchange();
     } else if (pending !== null) {
       this.clearAuthentication("로그인 진행 정보가 손상되었습니다. 카카오로 다시 로그인해 주세요.");
     } else {
@@ -176,7 +184,7 @@ export class AuthSession {
 
   // 저장 가능한 복귀 표식을 먼저 준비한 뒤에만 같은 탭 이동. 명시적 새 시도는 이전 교환의 소유권 폐기
   beginLogin() {
-    if (!this.active || this.redirecting) return false;
+    if (!this.active || this.redirectTimer !== null) return false;
     if (!this.clearAuthentication("로그인 준비 중", "signedOut")) return false;
     try {
       this.getStorage().setItem(AUTH_STORAGE_KEYS.pending, "pending");
@@ -184,7 +192,14 @@ export class AuthSession {
       this.clearAuthentication("로그인 진행 정보를 저장하지 못했습니다. 브라우저 저장소 설정을 확인한 뒤 다시 시도해 주세요.");
       return false;
     }
-    this.redirecting = true;
+    this.startedLoginHere = true;
+    // 204·이동 중지 때는 pagehide가 오지 않음. 늦은 정상 이동의 복귀 표식은 유지하고 버튼만 재활성화
+    const generation = this.generation;
+    this.redirectTimer = this.setTimer(() => {
+      if (!this.active || this.generation !== generation) return;
+      this.redirectTimer = null;
+      this.publish("error", "카카오 로그인 페이지가 열리지 않았습니다. 다시 시도해 주세요.");
+    }, AUTH_REQUEST_TIMEOUT_MS);
     this.publish("checking", "카카오 로그인 페이지로 이동 중");
     try {
       this.navigate(`${this.apiBase}/oauth2/authorization/kakao`);
@@ -253,6 +268,7 @@ export class AuthSession {
       this.installSession(session);
       this.scheduleExpiry();
       this.publish("authenticated", "로그인됨");
+      return true;
     } catch (error) {
       if (this.owns(request)) {
         // 응답 원문·provider 오류·네트워크 예외 메시지는 화면이나 로그로 전달하지 않음
@@ -274,7 +290,7 @@ export class AuthSession {
 
   // 최초 진입·focus·visible·pageshow에서 같은 저장값과 절대 만료 재검사. 삭제 실패 잔여값은 복원 금지
   reconcile() {
-    if (!this.active || this.request || this.redirecting) return this.state;
+    if (!this.active || this.request || this.redirectTimer !== null) return this.state;
     if (this.needsCleanup) {
       this.clearAuthentication("로그인 정보 정리를 다시 시도했습니다. 카카오로 다시 로그인해 주세요.");
       return this.state;
@@ -328,7 +344,16 @@ export class AuthSession {
 
   resume() {
     this.active = true;
-    this.redirecting = false;
+    if (this.startedLoginHere) {
+      // 로그인 시작 문서로 돌아온 경우의 표식만 정리. 다른 문서에서 설치한 유효한 세션은 복원
+      this.startedLoginHere = false;
+      try {
+        this.getStorage().removeItem(AUTH_STORAGE_KEYS.pending);
+      } catch {
+        this.clearAuthentication("로그인 진행 정보를 정리하지 못했습니다. 다시 로그인해 주세요.");
+        return this.state;
+      }
+    }
     return this.reconcile();
   }
 }

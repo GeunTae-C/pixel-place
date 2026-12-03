@@ -10,42 +10,33 @@
   <script src="./app.js" type="module"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <h1>pixel-place</h1>
-      <span class="stage-label">보드 탐색</span>
-    </div>
-    <div class="top-notice">
-      <p id="connection-notice" role="status" aria-live="polite">보드 정보를 불러오는 중입니다.</p>
-      <button id="reload" type="button" aria-describedby="connection-notice">다시 불러오기</button>
-    </div>
-    <div class="connection" aria-label="연결 및 동기화 상태">
-      <span id="connection-state" class="connection-state">조회 준비</span>
-      <span id="realtime-state" class="muted">실시간 연결 준비</span>
-    </div>
-    <div class="login-area" aria-label="서비스 로그인">
-      <div class="login-controls">
-        <span id="auth-state" class="connection-state">로그인 전</span>
-        <button id="auth-button" type="button" aria-describedby="auth-notice">카카오 로그인</button>
-      </div>
-      <p id="auth-notice" class="muted" role="status" aria-live="polite"></p>
-    </div>
-  </header>
-
   <main class="workspace" data-panel-open="false">
     <section class="board-panel" aria-label="픽셀 보드">
       <div class="canvas-viewport">
         <canvas id="board" tabindex="0" role="img" aria-label="픽셀 보드. 방향키로 이동, 마우스 드래그로 이동, 클릭으로 좌표 선택" aria-describedby="movement-notice">
           보드 표시에는 Canvas를 지원하는 브라우저가 필요합니다.
         </canvas>
-        <div class="board-controls">
-          <div class="zoom-controls" role="group" aria-label="보드 확대·축소와 격자">
-            <button id="zoom-out" type="button" disabled aria-label="축소">−</button>
-            <output id="zoom-level" aria-label="현재 배율">8배</output>
-            <button id="zoom-in" type="button" disabled aria-label="확대">＋</button>
-            <button id="grid-toggle" type="button" aria-pressed="true" aria-describedby="grid-notice">격자 ON</button>
+        <div class="board-actions">
+          <button id="reload" class="board-button" type="button" aria-label="다시 불러오기" title="다시 불러오기" aria-describedby="connection-notice">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 6A5.7 5.7 0 1 0 13 11M13.5 2.5V6h-3.6"/></svg>
+          </button>
+          <div class="account">
+            <button id="auth-button" class="board-button" type="button" aria-label="카카오 로그인" title="카카오 로그인" aria-describedby="auth-notice">
+              <svg class="login-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2h5.5A1.5 1.5 0 0 1 14 3.5v9a1.5 1.5 0 0 1-1.5 1.5H7M2 8h8M7 5l3 3-3 3"/></svg>
+              <svg class="profile-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="3"/><path d="M1.8 14c.5-3 3-5 6.2-5s5.7 2 6.2 5"/></svg>
+            </button>
+            <div id="account-menu" hidden>
+              <button id="logout" type="button">로그아웃</button>
+            </div>
           </div>
-          <p id="grid-notice" class="muted" hidden>8배 이상 확대 시 표시</p>
+          <div class="board-warnings" role="status" aria-live="polite">
+            <p id="auth-warning" hidden></p>
+            <p id="connection-warning" hidden></p>
+          </div>
+        </div>
+        <div class="zoom-controls" role="group" aria-label="보드 확대·축소">
+          <button id="zoom-in" class="board-button" type="button" disabled aria-label="확대" title="확대">+</button>
+          <button id="zoom-out" class="board-button" type="button" disabled aria-label="축소" title="축소">−</button>
         </div>
       </div>
     </section>
@@ -88,6 +79,12 @@
           <button type="button" data-move="down" disabled aria-label="아래로 이동">↓</button>
           <button type="button" data-move="right" disabled aria-label="오른쪽으로 이동">→</button>
         </div>
+      </section>
+      <section class="tool-section board-status" aria-labelledby="status-title">
+        <h3 id="status-title">연결 상태</h3>
+        <p><span id="connection-state">조회 준비</span> · <span id="realtime-state">실시간 연결 준비</span></p>
+        <p id="connection-notice" class="muted" role="status">보드 정보를 불러오는 중입니다.</p>
+        <p id="auth-notice" class="muted" role="status">로그인 전</p>
       </section>
     </aside>
   </main>
